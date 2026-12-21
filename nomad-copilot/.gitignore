@@ -1,0 +1,11 @@
+# data and results are not stored in git
+data/*
+!data/README.md
+results/
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/

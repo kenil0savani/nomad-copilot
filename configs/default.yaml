@@ -1,0 +1,82 @@
+# Adaptive NOMAD: all settings in one place.
+# Paths are relative to the repo root unless they are absolute.
+
+data:
+  dir: data/nbaiot            # folder with the original N-BaIoT CSV files (1.benign.csv, 1.mirai.ack.csv, ...)
+  train_devices: [1, 2, 3, 4, 5]   # "known" devices: the normal model is trained on these only
+  new_devices: [6, 7, 8, 9]        # devices that join the network in the middle of the test stream (real concept drift)
+  split: [0.70, 0.10, 0.20]        # benign rows of each known device, in recorded order: train / calibration / test
+  max_rows_per_new_device: 20000   # benign rows taken from each new device for the stream
+  attack_bank_frac: 0.10           # first 10% of each attack file of a known device can go into the NOMADs attack bank
+  attack_bank_size: 10000          # attack-bank rows (never used in the test stream)
+
+stream:
+  chunk_rows: 200            # benign rows of different devices are mixed in chunks of this size (keeps recorded order)
+  warmup_rows: 5000          # no attacks at the start of the stream
+  attack_ratio: 0.15         # share of attack rows in the stream
+  episode_len: [500, 2000]   # min / max length of one attack episode (consecutive rows from one attack file)
+
+features:
+  method: autoencoder        # autoencoder | pca (pca is only for quick tests)
+  latent_dim: 32
+  clip: 20.0                 # clip scaled values to [-clip, clip]
+  ae_hidden: [256, 128, 64]
+  ae_dropout: 0.1
+  ae_epochs: 50
+  ae_batch_size: 256
+  ae_patience: 5
+  ae_val_split: 0.15
+  ae_max_train_rows: 250000
+
+nomad:
+  k: 50
+  gamma: 2.0
+  alpha: 0.05
+nomads:
+  k: 64
+  gamma: 1.0
+faiss:
+  ivf_mult: 6.0
+  nprobe: 64
+  hnsw_m: 32
+  hnsw_ef_search: 256
+
+detector:
+  ewma_beta: 0.85            # score smoothing: s_t = beta * s_{t-1} + (1 - beta) * max(D_t, 0)
+  target_far: 0.01           # false alarm rate the static threshold is calibrated for (on the calibration set)
+  min_threshold: 0.001       # threshold never goes below this value (fix for the 0.0000 threshold)
+  evidence_cap: 5.0          # evidence of one row is capped at 5 x threshold (short alarm tails after attacks)
+  hyst_down: 0.85            # an alarm segment ends when the score falls below 0.85 * threshold
+  hyst_min_len: 2
+  batch_size: 512            # rows scored together; the model can learn between batches
+  # pseudo-labels: the model decides itself which rows are safe to learn from (no test labels)
+  safe_ratio: 1.0            # safe row: score < safe_ratio * threshold ...
+  safe_cooldown: 50          # ... and no alarm in the last 50 rows
+  # adaptive threshold (ADWIN)
+  adwin_delta: 0.001
+  adwin_min_window: 500
+  adwin_max_window: 10000
+  adwin_every: 5             # give every 5th safe score to ADWIN (speed)
+  thr_bounds: [0.3, 3.0]     # adaptive threshold stays between 0.3x and 3x the calibrated threshold
+  thr_step: 0.01             # how fast the threshold moves to its new target (per row)
+  # incremental L_K (online quantile tracking, no batch retraining)
+  lk_eta: 0.005
+  lk_bounds: [0.1, 10.0]     # L_K stays between 0.1x and 10x its trained value
+  min_alpha_safe: 0.005      # no incremental update if almost no normal row lies above the reference level
+  teach_quantile: 0.5        # NOMADo cross-teaching: NOMADs raw score must be below the calibration median
+  # sliding window buffer (adds recent safe rows to the FAISS normal index)
+  buffer_every: 10           # keep every 10th safe row
+  buffer_update_size: 2000   # add to FAISS when this many rows are collected
+  buffer_max: 20000          # newest added rows kept in the index; the oldest are removed
+
+nomado:
+  w2: 0.85                   # base weight of NOMADs in the fusion
+  support_q: 0.10            # NOMADs may alarm alone if NOMAD is not more than 10% below its own threshold
+  bank_update_rate: 0.10     # chance to add a confident alarm row to the attack bank
+  bank_update_quantile: 0.90
+
+experiment:
+  # seed 0 was used while developing the code (quick runs), so the reported results use other seeds
+  seeds: [1, 2, 3]
+  out_dir: results
+  save_arrays_seed: 1        # save full score arrays (for plots and the LLM step) for this seed

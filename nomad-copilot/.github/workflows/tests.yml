@@ -1,0 +1,18 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install (without TensorFlow, the tests use PCA features)
+        run: pip install numpy pandas scipy scikit-learn faiss-cpu pyyaml matplotlib tabulate pytest
+      - name: Run tests on fake N-BaIoT-like data
+        run: pytest -q tests
