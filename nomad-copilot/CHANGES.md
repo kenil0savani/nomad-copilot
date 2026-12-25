@@ -70,3 +70,24 @@ Seed 0 was used for these development runs. The reported results use seeds 1, 2 
   CUSUM), NOMADo margins are relative to each threshold, `(s - h) / h`, instead of a
   robust z-score over the whole stream (that would use future data), and the new
   threshold after a drift is scaled by the change in the mean normal score.
+
+## Part 2: LLM triage assistant (new)
+
+* `src/nomad_copilot/copilot/` builds label-free alerts from the detector alarms, retrieves
+  knowledge notes with FAISS, asks a local Ollama model for a JSON answer and scores it.
+* The "normal" comparison of an alert uses only earlier, non-alarmed rows of the same device.
+* Labels are written to a separate `truth.json` and only read by the evaluation.
+* A rule baseline and an LLM-without-notes mode are scored on the same alerts, so the value of
+  the LLM and of RAG can be measured.
+* The fake test data now uses the real N-BaIoT column names.
+* New tests in `tests/test_copilot.py` (no labels in alerts, no look-ahead, robust JSON parsing,
+  retrieval, end-to-end run with a fake LLM).
+
+### After the first check on 3 real alerts
+
+* The LLM with notes called two real floods "false alarms". The retriever had found general
+  notes instead of the flood notes, and the "normal mode change" note was used to explain away
+  a 1,500x rise in packets. Fixes: the search text now uses the same plain words as the notes,
+  each change is labelled small / clear / strong / extreme, two notes now say that a 100x rise
+  is not a normal mode change, and the response playbook is no longer retrieved.
+* These 3 check alerts are never scored (like seed 0 in Part 1).

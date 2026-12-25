@@ -80,3 +80,22 @@ experiment:
   seeds: [1, 2, 3]
   out_dir: results
   save_arrays_seed: 1        # save full score arrays (for plots and the LLM step) for this seed
+
+copilot:
+  # Part 2: LLM triage assistant (scripts/run_copilot.py)
+  results_dir: results/final       # where Part 1 saved stream_seed_X.npz
+  detector: NOMAD|static           # alarms to triage (about 2% false alarms, so a realistic mix)
+  second_detector: NOMADs|full     # its agreement is one of the alert facts
+  merge_gap: 50                    # alarmed rows of one device closer than this form one alert
+  min_alarm_rows: 3                # smaller alarm groups are ignored
+  baseline_rows: 500               # earlier normal rows of the same device used for comparison
+  dev_alerts: 3                    # first alerts of the order, used to check the setup; NOT scored
+  max_alerts: 40                   # scored alerts, in a fixed random order; stop and resume any time
+  modes: [llm_rag, llm_only]       # "rules" (no LLM) is always added, it takes no time
+  llm_model: qwen3.5:2b
+  embed_model: nomic-embed-text
+  ollama_host: http://localhost:11434
+  num_ctx: 2048
+  num_predict: 300
+  top_k_notes: 3
+  skip_notes: [response_playbook]  # notes for people only, not retrieved for the model

@@ -110,7 +110,7 @@ def run_seed(files, cfg, seed: int, out_dir: Path, save_arrays: bool) -> list[di
 
     info = {"seed": seed, "data": sd.summary(), "features": fp.describe(), "calibration": cal,
             "runtime_s": round(time.time() - t0, 1)}
-    (out_dir / f"seed_{seed}_info.json").write_text(json.dumps(info, indent=2))
+    (out_dir / f"seed_{seed}_info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
 
     if save_arrays:
         payload = {"y": sd.y, "device": sd.device, "source": sd.source, "episode": sd.episode,
@@ -119,7 +119,7 @@ def run_seed(files, cfg, seed: int, out_dir: Path, save_arrays: bool) -> list[di
             for field, arr in out.items():
                 payload[f"{key}|{field}"] = arr
         np.savez_compressed(out_dir / f"stream_seed_{seed}.npz", **payload)
-        (out_dir / f"episodes_seed_{seed}.json").write_text(json.dumps(sd.episodes, indent=1))
+        (out_dir / f"episodes_seed_{seed}.json").write_text(json.dumps(sd.episodes, indent=1), encoding="utf-8")
         log(f"seed {seed}: saved score arrays")
     return rows
 
@@ -141,7 +141,7 @@ def run_experiment(cfg, seeds: list[int] | None = None) -> pd.DataFrame:
     files = discover_files(cfg["data"]["dir"])
     check_same_columns(files)
     log(f"found {len(files)} N-BaIoT files in {cfg['data']['dir']}")
-    (out_dir / "config_used.json").write_text(json.dumps(cfg, indent=2, default=str))
+    (out_dir / "config_used.json").write_text(json.dumps(cfg, indent=2, default=str), encoding="utf-8")
 
     seeds = seeds if seeds is not None else list(cfg["experiment"]["seeds"])
     all_rows = []
@@ -151,9 +151,9 @@ def run_experiment(cfg, seeds: list[int] | None = None) -> pd.DataFrame:
 
     df = pd.DataFrame(all_rows)
     summary = summarize(df)
-    summary.to_csv(out_dir / "summary.csv", index=False)
+    summary.to_csv(out_dir / "summary.csv", index=False, encoding="utf-8")
     (out_dir / "summary.md").write_text(
-        f"# Results (mean ± std over {len(seeds)} seed(s))\n\n" + summary.to_markdown(index=False) + "\n")
+        f"# Results (mean ± std over {len(seeds)} seed(s))\n\n" + summary.to_markdown(index=False) + "\n", encoding="utf-8")
     log(f"done. results in {out_dir}")
     print(summary.to_string(index=False))
     return df

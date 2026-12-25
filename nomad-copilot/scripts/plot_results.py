@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import matplotlib
+import matplotlib.ticker
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -58,11 +59,17 @@ def ablation(df: pd.DataFrame, out: Path) -> None:
             ticks.append((start + x - 1) / 2)
             labels.append(model)
             x += 0.8
-        if col in base:
-            ax.axhline(base[col], color=TEXT2, lw=1, ls="--")
+        if col.startswith("far"):
+            top = float(df[df.model != "baseline"][col].max())
+            ax.set_ylim(0, top * 1.35 if top > 0 else 0.01)
+            ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=1))
+            title += "  (always alarm = 100%)"
+        else:
+            if col in base:
+                ax.axhline(base[col], color=TEXT2, lw=1, ls="--")
+            ax.set_ylim(0, 1.05)
         ax.set_xticks(ticks, labels)
         ax.set_title(title, color=TEXT, loc="left")
-        ax.set_ylim(0, 1.05)
         ax.grid(axis="x", visible=False)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in VARIANT_COLOURS.values()]
     handles.append(plt.Line2D([0], [0], color=TEXT2, lw=1, ls="--"))
@@ -131,7 +138,7 @@ def score_timeline(arr, episodes, out: Path, model: str = "NOMAD") -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results")
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=None, help="seed with saved arrays (found automatically)")
     ap.add_argument("--window", type=int, default=2000)
     a = ap.parse_args()
     res = Path(a.results)
@@ -139,12 +146,18 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     ablation(pd.read_csv(res / "metrics_per_seed.csv"), out)
-    npz = res / f"stream_seed_{a.seed}.npz"
+    seed = a.seed
+    if seed is None:
+        found = sorted(res.glob("stream_seed_*.npz"))
+        seed = int(found[0].stem.split("_")[-1]) if found else 0
+    npz = res / f"stream_seed_{seed}.npz"
     if npz.exists():
         arr = dict(np.load(npz, allow_pickle=False))
-        episodes = json.loads((res / f"episodes_seed_{a.seed}.json").read_text())
+        episodes = json.loads((res / f"episodes_seed_{seed}.json").read_text())
         far_over_time(arr, out, a.window)
         score_timeline(arr, episodes, out)
+    else:
+        print(f"no {npz.name}: only the ablation figure was made")
     print(f"figures written to {out}")
 
 

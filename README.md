@@ -1,6 +1,6 @@
 # NOMAD Copilot
 
-**Adaptive anomaly detection for IoT network traffic, with an LLM alert-triage assistant (in progress).**
+**Adaptive anomaly detection for IoT network traffic, with a local LLM alert-triage assistant.**
 
 This project builds on my master's thesis, *Adaptive NOMAD: Self-Supervised Anomaly
 Detection in Streaming Data* (M.Sc. Data Science, FAU Erlangen-Nürnberg, written at
@@ -9,11 +9,11 @@ Fraunhofer ISST, 2026).
 | Part | What it does | Status |
 |---|---|---|
 | **1. Adaptive NOMAD detector** | Finds attacks in a stream of IoT network traffic and adapts when normal traffic changes | ✅ done (code, tests, results on real data) |
-| **2. LLM triage assistant** | A local LLM (Ollama) explains each alert, finds similar past alerts (RAG) and writes a short incident report | 🚧 planned |
+| **2. LLM triage assistant** | A local LLM (Ollama) reads each alert with retrieved notes (RAG), says if it is a real attack, gives a risk level and next steps, and is scored against the labels | 🚧 code done, results coming |
 
 Security teams get far more alerts than they can check, and most of them are false
-alarms. Part 1 tries to keep false alarms low while the network changes. Part 2 will
-help a person decide quickly which of the remaining alerts matter.
+alarms. Part 1 tries to keep false alarms low while the network changes. Part 2 helps
+a person decide quickly which of the remaining alerts matter.
 
 ---
 
@@ -155,10 +155,18 @@ nomad-copilot/
 │   ├── detector.py             online detectors and the NOMADo fusion
 │   ├── calibrate.py            threshold calibration on the calibration split
 │   ├── metrics.py              evaluation (the only place that uses labels)
-│   └── experiment.py           all models, ablation study and seeds
+│   ├── experiment.py           all models, ablation study and seeds
+│   └── copilot/                Part 2
+│       ├── alerts.py           alarms -> label-free alerts with traffic evidence
+│       ├── rag.py              knowledge notes, embeddings, FAISS search
+│       ├── llm.py              Ollama chat (JSON schema output) and embeddings
+│       ├── triage.py           prompt, answer parsing, rule baseline
+│       └── evaluate.py         scores against the labels, incident report
+├── knowledge/                  short notes the assistant can retrieve (own words)
 ├── scripts/
 │   ├── run_experiment.py
 │   ├── plot_results.py
+│   ├── run_copilot.py          Part 2
 │   └── make_fake_data.py       small fake files with the N-BaIoT shape, for tests
 ├── tests/                      pytest, including leakage checks
 ├── docs/                       final figures and the full results table
@@ -179,15 +187,68 @@ nomad-copilot/
 * **Floods are missed.** Detectors that score each row alone miss gafgyt UDP and TCP
   floods (see the results above).
 
-## Part 2: LLM triage assistant (planned)
+## Part 2: LLM triage assistant
 
-* **Local model with Ollama.** No API costs, and the data stays on the machine.
-* **RAG with FAISS.** Finds similar past alerts and short descriptions of the known
-  attack types (Mirai and BASHLITE).
-* **LLM agent.** Explains each alert in plain words, gives a risk level and writes a
-  short incident report.
-* **Evaluation.** Checks how often the triage is correct, using the labelled alerts
-  from Part 1.
+### Idea in short
+
+The detector from Part 1 (`NOMAD|static`, about 2% false alarms) raises 85 alerts on
+the seed 1 test stream. Only 22 of them are real attacks. An analyst would spend most of
+the day on false alarms. The assistant reads each alert and answers four questions. Is
+it a real attack? Which attack type? How risky is it? What should I do next?
+
+```
+detector alarms ──> alert builder ──> retriever (RAG) ──> local LLM ──> JSON answer ──> evaluation
+                    label-free facts   nomic-embed-text     qwen3.5:2b    verdict, type,    vs. labels,
+                    vs. device's own   + FAISS over the     via Ollama,   risk, reasons,    rule baseline,
+                    recent traffic     knowledge notes      thinking off  next steps        LLM without RAG
+```
+
+* **Alert builder.** Groups the alarmed rows of each device into alerts. Each alert gets
+  facts a real system knows: how long the alarm lasted, how far the score went above the
+  threshold, whether a second detector agreed, whether the device is new, and how packet
+  rates, sizes and time gaps changed compared with the same device's recent normal traffic
+  (only earlier, non-alarmed rows). The true labels go to a separate file.
+* **RAG.** Short notes in [`knowledge/`](knowledge) (Mirai, BASHLITE, attack signatures,
+  common false alarms, response steps) are split into sections, embedded with
+  `nomic-embed-text` and searched with FAISS. The 3 best notes go into the prompt.
+* **Local LLM.** `qwen3.5:2b` runs on a normal laptop CPU through Ollama. The answer must
+  follow a JSON schema (structured output), and thinking is turned off, which makes each
+  answer about 10 times faster.
+* **Honest evaluation.** Three triage modes are scored on the same alerts and compared with
+  "trust every alarm".
+  * `rules` uses fixed rules on the same facts, without an LLM.
+  * `llm_only` is the LLM without notes.
+  * `llm_rag` is the LLM with the retrieved notes.
+
+  The metrics are verdict accuracy, attacks caught, real attacks wrongly dismissed,
+  false alarms dismissed, attack-type accuracy, risk ranking (ROC AUC), valid JSON,
+  valid note citations and seconds per alert.
+
+### How to run
+
+```powershell
+ollama pull qwen3.5:2b
+ollama pull nomic-embed-text
+python scripts/run_copilot.py --max-alerts 0      # the 3 check alerts only (not scored)
+python scripts/run_copilot.py                     # 40 scored alerts, about 2 hours on a laptop CPU
+```
+
+The script rebuilds the test stream of Part 1 once (same config and seed), then writes
+everything to `results/final/copilot/`. That folder holds the alerts and truth (kept
+apart), one `triage_<mode>.jsonl` per mode, `evaluation.md` and `incident_report.md`.
+You can stop it with Ctrl+C and run the same command again to continue.
+
+### Results
+
+_Coming after the full run._
+
+### Limitations of Part 2
+
+* A 2B model on a CPU is slow (about one minute per alert) and can still make mistakes.
+  The JSON schema, fixed answer options and the evaluation keep this visible.
+* The knowledge notes are short and general. They were written before looking at the
+  results and were not tuned on the test stream.
+* Alerts that mix attack rows and normal rows are labelled by the majority of their rows.
 
 ## References
 

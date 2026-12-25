@@ -8,9 +8,14 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import sys
+
 import numpy as np
 import pandas as pd
 from scipy.signal import lfilter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from nomad_copilot.data import NBAIOT_COLUMNS  # noqa: E402
 
 N_FEATURES = 115
 GAFGYT = ["combo", "junk", "scan", "tcp", "udp"]
@@ -31,7 +36,7 @@ def main(out: str, scale_rows: float = 1.0, seed: int = 0) -> None:
     rng = np.random.default_rng(seed)
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cols = [f"feature_{i:03d}" for i in range(N_FEATURES)]
+    cols = list(NBAIOT_COLUMNS)  # same column names as the real files
     for dev in range(1, 10):
         center = rng.normal(2.0, 0.6, N_FEATURES) + 0.25 * dev
         n_benign = int(rng.integers(2500, 7000) * scale_rows)

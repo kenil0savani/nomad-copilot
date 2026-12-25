@@ -20,6 +20,26 @@ FILE_RE = re.compile(r"^(\d+)\.(benign|gafgyt|mirai)(?:\.([a-z]+))?\.csv$", re.I
 COUNT_CACHE = ".row_counts.json"
 
 
+def _nbaiot_columns() -> list[str]:
+    """The 115 N-BaIoT column names, in file order.
+
+    Decay windows L5, L3, L1, L0.1, L0.01 are roughly 100 ms, 500 ms, 1.5 s, 10 s and 1 min.
+    MI_dir = traffic sent by the device (MAC+IP), H = by its IP, HH = one source-to-destination
+    connection, HH_jit = time gaps on that connection, HpHp = one socket (IP and port pair).
+    """
+    windows = ["L5", "L3", "L1", "L0.1", "L0.01"]
+    three = ["weight", "mean", "variance"]
+    seven = ["weight", "mean", "std", "magnitude", "radius", "covariance", "pcc"]
+    cols = []
+    for prefix, stats in (("MI_dir", three), ("H", three), ("HH", seven), ("HH_jit", three), ("HpHp", seven)):
+        for w in windows:
+            cols += [f"{prefix}_{w}_{s}" for s in stats]
+    return cols
+
+
+NBAIOT_COLUMNS = _nbaiot_columns()
+
+
 @dataclass(frozen=True)
 class DataFile:
     path: Path
