@@ -9,7 +9,7 @@ Fraunhofer ISST, 2026).
 | Part | What it does | Status |
 |---|---|---|
 | **1. Adaptive NOMAD detector** | Finds attacks in a stream of IoT network traffic and adapts when normal traffic changes | ✅ done (code, tests, results on real data) |
-| **2. LLM triage assistant** | A local LLM (Ollama) reads each alert with retrieved notes (RAG), says if it is a real attack, gives a risk level and next steps, and is scored against the labels | 🚧 code done, results coming |
+| **2. LLM triage assistant** | A local LLM (Ollama) reads each alert with retrieved notes (RAG), says if it is a real attack, gives a risk level and next steps, and is scored against the labels | ✅ done (code, tests, results on real alerts) |
 
 Security teams get far more alerts than they can check, and most of them are false
 alarms. Part 1 tries to keep false alarms low while the network changes. Part 2 helps
@@ -240,14 +240,50 @@ You can stop it with Ctrl+C and run the same command again to continue.
 
 ### Results
 
-_Coming after the full run._
+40 scored alerts from seed 1 (12 real attacks, 28 false alarms), `qwen3.5:2b` on a laptop
+CPU (8 GB RAM, no GPU). The 3 check alerts used while building the prompts are not
+included. Full table: [`docs/copilot_evaluation.md`](docs/copilot_evaluation.md).
+
+| Triage | Verdict correct | Real attacks caught | Real attacks dismissed | False alarms dismissed | Unsure | Time per alert |
+|---|---|---|---|---|---|---|
+| Trust every alarm | 30% | 12 of 12 | 0 | 0 of 28 | 0% | - |
+| Rules, no LLM | 70% | 9 of 12 | 0 | 19 of 28 | 30% | 0 s |
+| LLM without notes | 62% | 9 of 12 | 3 | 16 of 28 | 0% | 74 s |
+| **LLM + RAG notes** | **88%** | 7 of 12 | 5 | **28 of 28** | 0% | 96 s |
+
+All LLM answers were valid JSON, and every RAG answer cited a note that was really in its prompt.
+
+**What I learned**
+
+* **RAG changed the answers a lot.** With the notes, the model dismissed all 28 false alarms
+  instead of 16, and the share of correct verdicts rose from 62% to 88%. Most of this came
+  from the notes on new devices and weak alarms.
+* **But it dismissed 5 real attacks, and 2 of them were big floods.** Both floods were on new
+  devices, with packet counts more than 1,000 times higher than normal and full agreement
+  from the second detector. The model copied the wording of the "new device" note
+  ("consistent with its own recent history") even though the facts said the opposite. A
+  small model can trust a retrieved note more than the numbers in front of it.
+* **Weak scans are missed by every mode.** The 3 gafgyt scans had scores only 1.1 to 1.2
+  times the threshold, and the traffic hardly changed. This is a limit of the detector,
+  not of the triage.
+* **The simple rules were the safest.** They dismissed no real attack, but they left 30% of
+  the alerts as "unsure".
+* **The attack type is not reliable.** Only 1 of 12 types was right in every mode. Telling a
+  SYN flood from a UDP flood or junk traffic needs more than these 10 statistics.
+
+**Conclusion.** The assistant is useful for sorting alerts and explaining them in plain
+words, but it should not close alerts on its own yet. The next step is a safety rule that
+never dismisses an alert with an extreme rise in packet counts that both detectors agree on.
+That rule was found by looking at these results, so it has to be tested on new alerts (another
+seed) before it can be reported.
 
 ### Limitations of Part 2
 
-* A 2B model on a CPU is slow (about one minute per alert) and can still make mistakes.
-  The JSON schema, fixed answer options and the evaluation keep this visible.
-* The knowledge notes are short and general. They were written before looking at the
-  results and were not tuned on the test stream.
+* A 2B model on a CPU is slow (about 1.5 minutes per alert) and makes mistakes. The JSON
+  schema, fixed answer options and the evaluation keep this visible.
+* 40 alerts is a small test, so a difference of one or two alerts changes the numbers a lot.
+* The knowledge notes are short and general. They were changed once after the 3 check
+  alerts (see CHANGES.md), never after the scored alerts.
 * Alerts that mix attack rows and normal rows are labelled by the majority of their rows.
 
 ## References
