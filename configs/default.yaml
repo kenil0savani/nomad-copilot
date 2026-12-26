@@ -99,3 +99,6 @@ copilot:
   num_predict: 300
   top_k_notes: 3
   skip_notes: [response_playbook]  # notes for people only, not retrieved for the model
+  # safety rule (fixed before the seed 2 test, see docs/safety_rule_plan.md)
+  safety_min_rate_rise: 100        # extreme rise in packet counts ...
+  safety_min_agree: 0.9            # ... that the second detector also alarmed on

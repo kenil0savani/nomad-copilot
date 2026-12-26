@@ -91,3 +91,16 @@ def test_end_to_end_with_fake_llm():
     assert set(table["mode"]) == {"trust_every_alarm", "rules", "llm_rag", "llm_only"}
     assert (table["alerts"] == 2).all()
     assert "ground truth" in incident_report(alerts, results["llm_rag"], truth, "t")
+
+
+def test_safety_rule_only_overrides_extreme_agreed_alerts():
+    X, y, source, device, alarm, margin = _toy()
+    alerts, _ = build_alerts(X, alarm, margin, device, known_devices=[1], second_alarm=alarm, y=y, source=source)
+    flood = next(a for a in alerts if a["device"] == 1)        # x50 packet rise, second detector agrees
+    from nomad_copilot.copilot.triage import apply_safety_rule
+    dismissed = {**rule_triage(flood), "verdict": "false_alarm", "attack_type": "none", "risk": "low"}
+    assert apply_safety_rule(dismissed, flood, min_rate_rise=100)["verdict"] == "false_alarm"   # x50 < x100
+    safe = apply_safety_rule(dismissed, flood, min_rate_rise=10)
+    assert safe["verdict"] == "attack" and safe["safety_override"] and safe["mode"] == "rules_safe"
+    weak = next(a for a in alerts if a["device"] == 7)          # false alarm: no packet rise
+    assert apply_safety_rule({**dismissed, "id": weak["id"]}, weak, min_rate_rise=1.5)["verdict"] == "false_alarm"

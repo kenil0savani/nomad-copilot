@@ -3,6 +3,7 @@
 Examples:
     python scripts/run_experiment.py                          # real data, 3 seeds
     python scripts/run_experiment.py --quick                  # 1 seed, smaller stream (first check)
+    python scripts/run_experiment.py --seeds 2 --save-arrays-seed 2 --out-dir results/seed2   # new alerts for Part 2
     python scripts/run_experiment.py --data-dir data/fake --fake   # fake data, only to test the code
 """
 from __future__ import annotations
@@ -38,6 +39,8 @@ def main() -> None:
     ap.add_argument("--quick", action="store_true", help="1 seed and a smaller stream")
     ap.add_argument("--fake", action="store_true", help="settings for the small fake test files")
     ap.add_argument("--features", choices=["autoencoder", "pca"], default=None)
+    ap.add_argument("--save-arrays-seed", type=int, default=None,
+                    help="save the full score arrays of this seed (needed for Part 2)")
     a = ap.parse_args()
 
     overrides: dict = {}
@@ -52,6 +55,8 @@ def main() -> None:
         overrides = deep_update(overrides, {"experiment": {"out_dir": a.out_dir}})
     if a.features:
         overrides = deep_update(overrides, {"features": {"method": a.features}})
+    if a.save_arrays_seed is not None:
+        overrides = deep_update(overrides, {"experiment": {"save_arrays_seed": a.save_arrays_seed}})
 
     cfg = load_config(a.config, overrides)
     # relative paths are relative to the repo root

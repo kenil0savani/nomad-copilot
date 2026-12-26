@@ -91,3 +91,10 @@ Seed 0 was used for these development runs. The reported results use seeds 1, 2 
   each change is labelled small / clear / strong / extreme, two notes now say that a 100x rise
   is not a normal mode change, and the response playbook is no longer retrieved.
 * These 3 check alerts are never scored (like seed 0 in Part 1).
+
+### Safety rule (after the seed 1 results)
+
+* New `apply_safety_rule`: an alert with an extreme packet count rise (100x or more) that both
+  detectors agree on (90% or more of its rows) is never dismissed. Plan written before the test:
+  `docs/safety_rule_plan.md`. It is tested on seed 2 alerts, which nothing was tuned on.
+* `run_experiment.py --save-arrays-seed` and `run_copilot.py --dev-alerts` for the seed 2 test.

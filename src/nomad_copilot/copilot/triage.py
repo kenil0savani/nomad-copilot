@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from .alerts import evidence_text, retrieval_query
+from .alerts import _max_rate_rise, evidence_text, retrieval_query
 
 VERDICTS = ["attack", "false_alarm", "unsure"]
 TYPES = ["scan", "tcp_flood", "udp_flood", "junk", "combo", "unknown", "none"]
@@ -158,3 +158,24 @@ def rule_triage(alert: dict) -> dict:
             "risk": risk, "explanation": f"{points} of 4 attack signs.", "notes_used": [],
             "bad_citations": [], "next_steps": [], "json_valid": True, "retrieved": [],
             "seconds": 0.0, "prompt_tokens": 0, "output_tokens": 0, "raw": ""}
+
+
+def apply_safety_rule(result: dict, alert: dict, min_rate_rise: float = 100.0, min_agree: float = 0.9) -> dict:
+    """Never dismiss an alert with an extreme packet count rise that both detectors agree on.
+
+    Designed after the seed 1 results, fixed in the code BEFORE running seed 2, and only
+    reported as a result on seed 2 (new alerts).
+    """
+    out = dict(result)
+    out["mode"] = result["mode"] + "_safe"
+    agree = alert.get("second_detector_agree")
+    rise = _max_rate_rise(alert)
+    fires = agree is not None and agree >= min_agree and rise >= min_rate_rise
+    out["safety_override"] = bool(fires and result["verdict"] != "attack")
+    if out["safety_override"]:
+        out["verdict"], out["risk"] = "attack", "high"
+        if out["attack_type"] == "none":
+            out["attack_type"] = "unknown"
+        out["explanation"] = (f"[Safety rule: packet count rise x{rise:,.0f} and both detectors agree, "
+                              f"so this is not dismissed. Model said: {result['verdict']}.] " + out["explanation"])
+    return out

@@ -28,7 +28,7 @@ from nomad_copilot.copilot.alerts import build_alerts, evidence_text  # noqa: E4
 from nomad_copilot.copilot.evaluate import evaluate_all, incident_report, markdown_table  # noqa: E402
 from nomad_copilot.copilot.llm import FakeLLM, OllamaClient, OllamaEmbedder  # noqa: E402
 from nomad_copilot.copilot.rag import KnowledgeBase, TfidfEmbedder, load_notes  # noqa: E402
-from nomad_copilot.copilot.triage import LLMTriage, rule_triage  # noqa: E402
+from nomad_copilot.copilot.triage import LLMTriage, apply_safety_rule, rule_triage  # noqa: E402
 from nomad_copilot.data import check_same_columns, discover_files  # noqa: E402
 from nomad_copilot.stream import build_stream  # noqa: E402
 
@@ -84,6 +84,7 @@ def main() -> None:
     ap.add_argument("--results-dir", default=None)
     ap.add_argument("--data-dir", default=None)
     ap.add_argument("--max-alerts", type=int, default=None)
+    ap.add_argument("--dev-alerts", type=int, default=None, help="check alerts that are not scored (0 for a new seed)")
     ap.add_argument("--modes", nargs="*", default=None, help="llm_rag llm_only")
     ap.add_argument("--llm", choices=["ollama", "fake"], default="ollama")
     ap.add_argument("--model", default=None)
@@ -96,6 +97,8 @@ def main() -> None:
     ccfg = dict(load_config(a.config)["copilot"])
     if a.max_alerts is not None:
         ccfg["max_alerts"] = a.max_alerts
+    if a.dev_alerts is not None:
+        ccfg["dev_alerts"] = a.dev_alerts
     if a.modes is not None:
         ccfg["modes"] = a.modes
     if a.model:
@@ -172,6 +175,13 @@ def main() -> None:
     # ---- 3) evaluation (all modes on the same alerts)
     results = {m: read_jsonl(out / f"triage_{m}.jsonl") for m in modes}
     results = {m: r for m, r in results.items() if r}
+    by_id = {al["id"]: al for al in alerts}
+    for m in [m for m in results if m.startswith("llm")]:   # the safety rule needs no extra LLM call
+        safe = [apply_safety_rule(r, by_id[r["id"]], ccfg["safety_min_rate_rise"], ccfg["safety_min_agree"])
+                for r in results[m]]
+        results[m + "_safe"] = safe
+        with open(out / f"safety_{m}.jsonl", "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in safe)
     scored = [t for t in truth if t["id"] not in dev_ids]
     dev_truth = [t for t in truth if t["id"] in dev_ids]
     table = evaluate_all(alerts, scored, results, paired=True)
@@ -182,9 +192,10 @@ def main() -> None:
           f"The {n_dev} check alerts used while building the prompts are not included.", "",
           markdown_table(table), "", "## Check alerts (not scored)", "", markdown_table(dev_table), ""]
     (out / "evaluation.md").write_text("\n".join(md), encoding="utf-8")
-    if "llm_rag" in results:
+    if "llm_rag_safe" in results:
         (out / "incident_report.md").write_text(
-            incident_report(alerts, results["llm_rag"], truth, "Incident report (LLM + notes)"), encoding="utf-8")
+            incident_report(alerts, results["llm_rag_safe"], truth, "Incident report (LLM + notes + safety rule)"),
+            encoding="utf-8")
     print("\nScored alerts:\n" + markdown_table(table))
     print("\nCheck alerts (not scored):\n" + markdown_table(dev_table) + "\n")
     log(f"written to {out}")

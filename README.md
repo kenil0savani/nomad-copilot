@@ -277,6 +277,23 @@ never dismisses an alert with an extreme rise in packet counts that both detecto
 That rule was found by looking at these results, so it has to be tested on new alerts (another
 seed) before it can be reported.
 
+### Testing the fix on new alerts (seed 2)
+
+The safety rule is fixed in the code before the test, see
+[`docs/safety_rule_plan.md`](docs/safety_rule_plan.md). It never dismisses an alert with a
+rise in packet counts of 100 times or more that both detectors agree on.
+
+On seed 1, where the rule was designed, it raises "LLM + RAG notes" from 88% to 92% correct
+verdicts (9 of 12 attacks caught, still 28 of 28 false alarms dismissed). This number is not
+a fair test, because the rule was made by looking at these alerts.
+
+_Seed 2 results (new alerts): coming soon._
+
+```powershell
+python scripts/run_experiment.py --seeds 2 --save-arrays-seed 2 --out-dir results/seed2   # ~30 min
+python scripts/run_copilot.py --results-dir results/seed2 --dev-alerts 0                  # ~2 hours
+```
+
 ### Limitations of Part 2
 
 * A 2B model on a CPU is slow (about 1.5 minutes per alert) and makes mistakes. The JSON
