@@ -98,3 +98,4 @@ Seed 0 was used for these development runs. The reported results use seeds 1, 2 
   detectors agree on (90% or more of its rows) is never dismissed. Plan written before the test:
   `docs/safety_rule_plan.md`. It is tested on seed 2 alerts, which nothing was tuned on.
 * `run_experiment.py --save-arrays-seed` and `run_copilot.py --dev-alerts` for the seed 2 test.
+* Seed 2 result: the rule turned the two dismissed floods into attacks and changed no false alarm.
