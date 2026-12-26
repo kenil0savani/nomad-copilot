@@ -1,101 +1,124 @@
-# What changed compared to my thesis code
+# Changes compared with my thesis code
 
-My master's thesis ("Adaptive NOMAD: Self-Supervised Anomaly Detection in Streaming
-Data", FAU Erlangen-Nürnberg and Fraunhofer ISST, 2026) was written with one large
-Jupyter notebook. When I reviewed that code later, I found problems that made the
-reported numbers too optimistic. This repository is a clean re-implementation that
-fixes them. The thesis itself is unchanged; the numbers here replace it as my
-current, honest result.
+I wrote my master's thesis (*Adaptive NOMAD: Self-Supervised Anomaly Detection in Streaming
+Data*, FAU Erlangen-Nürnberg and Fraunhofer ISST, 2026) in one big Jupyter notebook. When I
+went through that code again later, I found several problems that made the reported numbers
+look better than they were. This repo is a clean re-implementation with those problems fixed.
+I have not changed the thesis document itself, but the numbers in this repo are the ones I now
+stand by.
 
-## A. The model must not see the answers
+The fix numbers below are the same ones I use in comments in the code.
 
-| # | Problem in the thesis code | Fix in this repo | Where |
+## Label leakage
+
+| # | Problem in the thesis code | What I did here | Where |
 |---|---|---|---|
-| 1 | Test labels (`y_test == 0`) chose the rows the model learned from | Pseudo-labels: a row is learned only if the model itself sees no alarm now, no alarm in the last 50 rows, and a score below the threshold | `detector.py` `StreamingDetector.learn` |
-| 2 | NOMADo "benign guard" used labels to delete false alarms on benign rows only | Removed. The fusion never sees labels | `detector.py` `FusionDetector` |
-| 3 | The NOMADs attack bank was taken from the test set and stayed in it | Bank rows come from the first 10% of each attack file of the known devices; test attacks only from the rest | `stream.py` |
-| 4 | Thresholds were calibrated on the benign test rows | Separate split: 70% train, 10% calibration, 20% test (in recorded order) | `stream.py`, `calibrate.py` |
+| 1 | Test labels (`y_test == 0`) decided which rows the model learned from | Pseudo-labels instead. A row is learned only if the model itself has no alarm now, had no alarm in the last 50 rows, and the score is below the threshold | `detector.py` `StreamingDetector.learn` |
+| 2 | The "benign guard" in NOMADo used labels to delete false alarms on benign rows | Removed, the fusion never sees labels | `detector.py` `FusionDetector` |
+| 3 | The NOMADs attack bank came from the test set and was still inside it | Bank rows now come from the first 10% of each attack file of the known devices, and test attacks only from the rest | `stream.py` |
+| 4 | Thresholds were calibrated on the benign test rows | A separate split in recorded order, 70% train, 10% calibration and 20% test | `stream.py`, `calibrate.py` |
 
-## B. The adaptive parts must really adapt
+## Adaptive parts that did not really adapt
 
-| # | Problem | Fix | Where |
+| # | Problem | What I did here | Where |
 |---|---|---|---|
-| 5 | The new L_K was overwritten with the old value at once ("L_K change +0.00%") | The reference level is really updated (shift tracking, bounded to 0.1x to 10x) | `detector.py` |
-| 6 | Updates ran after the whole stream was scored, so they could not change any result | One online loop: score a batch of 512, decide row by row, learn, then score the next batch | `detector.py` `run` |
-| 7 | Automatic gamma tuning multiplied gamma by 1.02 per row until it overflowed (NaN) | Removed; gamma is fixed | `scorers.py` |
-| 8 | The sliding window buffer never updated FAISS ("adaptations: 0") | Safe rows are added to the FAISS normal index; the oldest added rows are removed | `detector.py` `end_batch` |
-| 9 | The threshold was recalculated every row; the ADWIN drift flag was only plotted; ADWIN also saw attack scores | Threshold changes only when ADWIN detects drift; ADWIN only sees scores of safe rows | `detector.py`, `adwin.py` |
-| 10 | NOMADo reused NOMAD and NOMADs objects that were already changed by earlier runs | Every run starts from a fresh copy (`clone()`) of the fitted scorer | `experiment.py` |
-| - | NOMADs had no reference level, so its "incremental learning" did nothing | Both scorers use the same offset form `D_t = r_t - c`, so both can adapt | `scorers.py` |
+| 5 | The new L_K was overwritten with the old value straight away, so the log always said "L_K change +0.00%" | The reference level is actually updated now (shift tracking, kept between 0.1x and 10x) | `detector.py` |
+| 6 | Updates ran after the whole stream was already scored, so they could not change any result | One online loop. Score a batch of 512, decide row by row, learn, then go to the next batch | `detector.py` `run` |
+| 7 | Automatic gamma tuning multiplied gamma by 1.02 on every row until it overflowed to NaN | Removed, gamma is fixed | `scorers.py` |
+| 8 | The sliding window buffer never touched FAISS (the log said "adaptations: 0") | Safe rows go into the FAISS normal index and the oldest added rows are taken out again | `detector.py` `end_batch` |
+| 9 | The threshold was recalculated on every row, the ADWIN drift flag was only used in a plot, and ADWIN also got attack scores | The threshold changes only when ADWIN finds drift, and ADWIN only gets scores of safe rows | `detector.py`, `adwin.py` |
+| 10 | NOMADo reused NOMAD and NOMADs objects that earlier runs had already changed | Every run starts from a fresh copy (`clone()`) of the fitted scorer | `experiment.py` |
+| - | NOMADs had no reference level, so its incremental learning did nothing | Both scorers now use the same offset form `D_t = r_t - c`, so both of them can adapt | `scorers.py` |
 
-## C. The test must be fair
+## Test setup
 
-| # | Problem | Fix | Where |
+| # | Problem | What I did here | Where |
 |---|---|---|---|
-| 11 | Stream = all benign rows, then all attack rows, randomly shuffled; 82% attacks, so "always alarm" already had F1 0.90 | Mostly normal traffic with short attack episodes (about 15% attacks); recorded row order kept | `stream.py` |
-| 12 | No real concept drift in the normal traffic | Normal model trained on devices 1 to 5 only; devices 6 to 9 join in the middle of the stream | `stream.py` |
-| 13 | "Before vs after" plots cut one run at 25% / 30% of the stream | Ablation study on the same stream: static, +threshold, +incremental, full | `experiment.py` |
-| 14 | One run, no baseline | Always-alarm baseline, PR-AUC, detection delay, FAR before and after the drift, 3 seeds (mean ± std) | `metrics.py` |
+| 11 | The stream was all benign rows followed by all attack rows, shuffled, with 82% attacks, so even "always alarm" got F1 0.90 | Mostly normal traffic with short attack episodes (about 15% attacks), keeping the recorded row order | `stream.py` |
+| 12 | There was no real concept drift in the normal traffic | The normal model is trained on devices 1 to 5 only, and devices 6 to 9 join in the middle of the stream | `stream.py` |
+| 13 | The "before vs after" plots just cut one run at 25% or 30% of the stream | An ablation study on the same stream (static, +threshold, +incremental, full) | `experiment.py` |
+| 14 | One run and no baseline | Always-alarm baseline, PR-AUC, detection delay, FAR before and after the drift, and 3 seeds with mean ± std | `metrics.py` |
 
-## D. Smaller fixes
+## Smaller fixes
 
-| # | Problem | Fix |
+| # | Problem | What I did here |
 |---|---|---|
-| 15 | Static NOMAD needed 3 alarms in a row after a resetting CUSUM, so recall was about 0.0005 | Removed; all models use the same score smoothing and hysteresis |
-| 16 | Very large feature values after scaling (autoencoder loss about 10^8) | Signed log `sign(x) * log(1 + abs(x))` before RobustScaler, then clipping |
-| 17 | The NOMADs threshold calibrated to 0.0000 | Minimum threshold (`min_threshold`) |
-| 18 | Dead code, duplicate tables, Windows paths, overstated print messages | Clean package, one config file, tests |
+| 15 | Static NOMAD needed 3 alarms in a row after a resetting CUSUM, so recall was around 0.0005 | Removed, all models now use the same smoothing and hysteresis |
+| 16 | Feature values were huge after scaling (autoencoder loss around 10^8) | Signed log `sign(x) * log(1 + abs(x))` before RobustScaler, then clipping |
+| 17 | The NOMADs threshold came out as 0.0000 | A minimum threshold (`min_threshold`) |
+| 18 | Dead code, duplicate tables, hard-coded Windows paths and print messages that claimed more than the code did | A clean package with one config file and tests |
 
-## Found in the first run on real data (seed 0, development run)
+## Problems I found in the first run on real data
 
-| Problem | Fix |
-|---|---|
-| Tracking the **mean** normal score for L_K fed itself: a higher L_K let higher-scoring rows count as safe, which raised L_K again, until it hit the 10x bound (+900%) and NOMAD missed the last attacks | L_K is now an **online quantile**: it keeps the share of safe rows above L_K equal to the share on the calibration rows. This corrects itself |
-| Most false alarms of NOMADs came right after attacks: the smoothed score was huge and needed about 100 rows to fall | The evidence of one row is capped at 5 x threshold before smoothing. The alarm now ends a few rows after an attack, and single strange rows no longer raise an alarm |
-| NOMADs has no useful reference level (normal rows are far below it), so its "incremental learning" only added noise | Incremental learning is switched off automatically when almost no calibration row lies above the reference level |
-| NOMADo cross-teaching taught almost every row, because the rule depended on the very small NOMADs threshold | NOMADs may only teach a row whose raw score is below the median of the normal calibration rows |
-| The overall FAR hid that the drift hit only some devices (one new device had 10.9% false alarms) | New metrics: FAR on new devices, FAR of the worst device, a FAR table per device and a detection table per attack episode |
-| The ablation was only cumulative | Added `only_incremental` and `only_buffer` |
+I did these development runs with seed 0, which is why the reported results use only seeds
+1, 2 and 3.
 
-Seed 0 was used for these development runs. The reported results use seeds 1, 2 and 3.
+The first problem was L_K running away. I was tracking the mean normal score, and that fed on
+itself, because a higher L_K let higher scoring rows count as safe, which pushed L_K up again.
+It kept going till it hit the 10x limit (+900%), and then NOMAD missed the last attacks. Now L_K
+is an online quantile that keeps the share of safe rows above L_K the same as on the calibration
+rows, so it corrects itself.
 
-## New (not in the thesis)
+Most NOMADs false alarms were coming right after an attack, because the smoothed score was
+very high and needed around 100 rows to come down. I now cap the evidence of a single row at
+5 times the threshold before smoothing. After that change the alarm ends a few rows after the
+attack, and one odd row alone does not start an alarm any more.
 
-* **Cross-teaching in NOMADo** (`full+cross_teach`): when the attack-aware NOMADs is
-  very sure a row does not look like an attack, NOMAD may learn it as normal, even
-  while NOMAD still raises an alarm. Without this, a detector that alarms on all rows
-  of a new device never sees "safe" rows and can never learn the new normal traffic.
-* **Small differences from the thesis text**, written down so nothing is hidden:
-  the score is smoothed with an EWMA for all models (the thesis static baseline used
-  CUSUM), NOMADo margins are relative to each threshold, `(s - h) / h`, instead of a
-  robust z-score over the whole stream (that would use future data), and the new
-  threshold after a drift is scaled by the change in the mean normal score.
+For NOMADs, normal rows are far below its reference level, so incremental learning was only
+adding noise. It now switches itself off when almost no calibration row is above the reference
+level.
 
-## Part 2: LLM triage assistant (new)
+Cross-teaching in NOMADo was teaching almost every row at first, because the rule depended on
+the very small NOMADs threshold. I changed it so that NOMADs can only teach a row whose raw
+score is below the median of the normal calibration rows.
 
-* `src/nomad_copilot/copilot/` builds label-free alerts from the detector alarms, retrieves
-  knowledge notes with FAISS, asks a local Ollama model for a JSON answer and scores it.
-* The "normal" comparison of an alert uses only earlier, non-alarmed rows of the same device.
-* Labels are written to a separate `truth.json` and only read by the evaluation.
-* A rule baseline and an LLM-without-notes mode are scored on the same alerts, so the value of
-  the LLM and of RAG can be measured.
-* The fake test data now uses the real N-BaIoT column names.
-* New tests in `tests/test_copilot.py` (no labels in alerts, no look-ahead, robust JSON parsing,
-  retrieval, end-to-end run with a fake LLM).
+The overall false alarm rate was also hiding the fact that the drift hit only some devices
+(one new device had 10.9% false alarms). So I added FAR on new devices, FAR of the worst
+device, a FAR table per device and a detection table per attack episode. I also added the
+`only_incremental` and `only_buffer` variants, since the ablation was only cumulative before.
 
-### After the first check on 3 real alerts
+## Things that are new or different from the thesis text
 
-* The LLM with notes called two real floods "false alarms". The retriever had found general
-  notes instead of the flood notes, and the "normal mode change" note was used to explain away
-  a 1,500x rise in packets. Fixes: the search text now uses the same plain words as the notes,
-  each change is labelled small / clear / strong / extreme, two notes now say that a 100x rise
-  is not a normal mode change, and the response playbook is no longer retrieved.
-* These 3 check alerts are never scored (like seed 0 in Part 1).
+Cross-teaching in NOMADo (`full+cross_teach`) is new. When NOMADs is very sure that a row does
+not look like any attack, NOMAD is allowed to learn it as normal, even if NOMAD itself is still
+raising an alarm. Without this, a detector that alarms on every row of a new device never sees
+a safe row and so it can never learn the new device's normal traffic.
 
-### Safety rule (after the seed 1 results)
+A few details also differ from what the thesis text says, and I want them written down. All
+models smooth the score with an EWMA (the static baseline in the thesis used CUSUM). NOMADo
+margins are relative to each threshold, `(s - h) / h`, instead of a robust z-score over the
+whole stream, because that z-score would use future data. And after a drift, the new threshold
+is scaled by how much the mean normal score changed.
 
-* New `apply_safety_rule`: an alert with an extreme packet count rise (100x or more) that both
-  detectors agree on (90% or more of its rows) is never dismissed. Plan written before the test:
-  `docs/safety_rule_plan.md`. It is tested on seed 2 alerts, which nothing was tuned on.
-* `run_experiment.py --save-arrays-seed` and `run_copilot.py --dev-alerts` for the seed 2 test.
-* Seed 2 result: the rule turned the two dismissed floods into attacks and changed no false alarm.
+## Part 2, the LLM triage assistant
+
+All of Part 2 is new. The code in `src/nomad_copilot/copilot/` turns detector alarms into
+alerts without labels, finds matching knowledge notes with FAISS, asks a local Ollama model for
+a JSON answer and then scores that answer. When I compare an alert with "normal" traffic, I use
+only earlier, non-alarmed rows of the same device. Labels are saved in a separate `truth.json`
+that only the evaluation reads. I also run a rule baseline and the LLM without notes on the same
+alerts, so it is possible to see how much the LLM and the RAG part each add.
+
+The fake test data now uses the real N-BaIoT column names. The new tests in
+`tests/test_copilot.py` check that alerts have no labels, that nothing looks ahead in the
+stream, that JSON parsing does not break on bad answers, that retrieval finds the right notes,
+and that a full run works with a fake LLM.
+
+### After the first 3 check alerts
+
+In the first check, the LLM with notes called two real floods false alarms. When I looked at
+the prompts, the retriever had picked general notes instead of the flood notes, and the model
+used my "normal mode change" note to explain away a 1,500x rise in packets. So I changed the
+search text to use the same plain words as the notes, added a size label (small, clear, strong
+or extreme) to every change, added a line to two notes saying that a 100x rise is not a normal
+mode change, and stopped retrieving the response playbook. These 3 check alerts are never
+scored, the same way seed 0 is not used in Part 1.
+
+### Safety rule after the seed 1 results
+
+`apply_safety_rule` is new. An alert with a packet count rise of 100x or more, where the second
+detector agreed on 90% or more of its rows, is never dismissed. I wrote the plan in
+`docs/safety_rule_plan.md` before the test and tested the rule on seed 2, where nothing was
+tuned. For this I also added `run_experiment.py --save-arrays-seed` and
+`run_copilot.py --dev-alerts`. On seed 2 the rule turned the two dismissed floods into attacks
+and did not change any false alarm.

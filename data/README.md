@@ -1,41 +1,48 @@
 # Getting the N-BaIoT data
 
-The data is **not** stored in this repository (it is about 7 GB after unpacking).
+The data is not in this repo because it is around 7 GB after unpacking, so you need to
+download it yourself.
 
-N-BaIoT was published by Meidan et al. (2018) and is licensed under CC BY 4.0.
-Real network traffic of 9 IoT devices, normal (benign) and infected by the Mirai
-and BASHLITE (gafgyt) botnets, 115 features per row, 7,062,606 rows in total.
+N-BaIoT was published by Meidan et al. (2018) under the CC BY 4.0 licence. It has real network
+traffic from 9 IoT devices, both normal and after infection with the Mirai and BASHLITE (gafgyt)
+botnets, with 115 features per row and 7,062,606 rows in total.
 
-## Option 1: official UCI download (recommended)
+## Official UCI download
 
-1. Download the zip (about 1.7 GB) from
-   https://archive.ics.uci.edu/dataset/442/detection+of+iot+botnet+attacks+n+baiot
-2. Unzip it into `data/nbaiot/`. You get one folder per device, for example
-   `data/nbaiot/Danmini_Doorbell/`.
-3. Inside every device folder, extract the two `.rar` files **into their own folder**
-   (on Windows with 7-Zip: right click, then "7-Zip", then "Extract to gafgyt_attacks\").
-   This matters, because both archives contain a file called `scan.csv`.
+This is the way I did it. Download the zip (around 1.7 GB) from
+https://archive.ics.uci.edu/dataset/442/detection+of+iot+botnet+attacks+n+baiot and unzip it
+into `data/nbaiot/`. You will get one folder per device, for example
+`data/nbaiot/Danmini_Doorbell/`.
 
-   ```
-   data/nbaiot/Danmini_Doorbell/
-   ├── benign_traffic.csv
-   ├── gafgyt_attacks/   combo.csv, junk.csv, scan.csv, tcp.csv, udp.csv
-   └── mirai_attacks/    ack.csv, scan.csv, syn.csv, udp.csv, udpplain.csv
-   ```
-   Devices 3 (Ennio_Doorbell) and 7 (Samsung_SNH_1011_N_Webcam) have no Mirai data.
-4. After extracting, you can delete the `.rar` files to save space.
+Inside every device folder there are two `.rar` files, and you have to extract each one into
+its own folder. On Windows with 7-Zip, right click the file and choose "7-Zip" and then
+"Extract to gafgyt_attacks\". If you extract both into the same place, one `scan.csv` will
+overwrite the other, because both archives have a file with that name. Afterwards a device
+folder should look like this.
 
-## Option 2: flat files
+```
+data/nbaiot/Danmini_Doorbell/
+  benign_traffic.csv
+  gafgyt_attacks/   combo.csv, junk.csv, scan.csv, tcp.csv, udp.csv
+  mirai_attacks/    ack.csv, scan.csv, syn.csv, udp.csv, udpplain.csv
+```
 
-If you already have files named `1.benign.csv`, `1.gafgyt.combo.csv`,
-`1.mirai.ack.csv`, ... `9.mirai.udpplain.csv` (89 files), put them all directly
-into `data/nbaiot/`. The code finds both layouts by itself.
+Devices 3 (Ennio_Doorbell) and 7 (Samsung_SNH_1011_N_Webcam) have no Mirai data, so they only
+have the gafgyt folder. Once everything is extracted you can delete the `.rar` files to free
+some space.
 
-## Check
+## If you already have the flat files
+
+Some copies of the dataset come as 89 files named like `1.benign.csv`, `1.gafgyt.combo.csv`,
+`1.mirai.ack.csv` up to `9.mirai.udpplain.csv`. You can put all of them directly into
+`data/nbaiot/`, since the code finds both layouts on its own.
+
+## Checking that it worked
 
 ```bash
 python scripts/run_experiment.py --quick
 ```
-The first lines of the output show how many files were found (it should be 89).
-The first run counts the rows of every file once and saves the counts in
-`data/nbaiot/.row_counts.json`, so later runs start faster.
+
+The first lines of the output tell you how many files were found, and it should say 89. On the
+very first run the code counts the rows of every file once and saves the counts in
+`data/nbaiot/.row_counts.json`, so the next runs start faster.
