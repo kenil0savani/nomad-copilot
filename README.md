@@ -16,6 +16,9 @@ rows. Together with the burst check it gets F1 0.987 with 0.39% false alarms, an
 episodes. Without the check it stays at F1 0.90, because it misses all gafgyt TCP and UDP floods. I built
 the check for exactly these floods, so please read [its limits](#how-far-to-trust-the-burst-check) too.
 
+The NOMAD paper uses different names, where learning from normal data only is called semi-supervised and
+NOMADs is the supervised version. I follow the definitions in my thesis.
+
 In Part 2 a local LLM with RAG reads the alerts. On 40 new alerts it gave the correct verdict 82% of the
 time, which is the same as calling everything a false alarm, and it dismissed 5 of 7 real attacks. With
 a safety rule it was 95%, but the rule alone, without any LLM, got 98%. So here the LLM is useful for
