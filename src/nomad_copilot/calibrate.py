@@ -8,6 +8,13 @@ The evidence of one row is capped at `evidence_cap * h` before smoothing. Withou
 the cap, the smoothed score is still huge when an attack ends, and it needs about
 100 normal rows to fall below the threshold, which gives false alarms after every
 attack. The cap also stops one single strange row from raising an alarm.
+
+Like in the stream, every device has its own smoothed score.
+
+The NOMADs threshold always ends at `min_threshold`: its reference level is 0 ("closer to the
+attack bank than to normal traffic"), and almost no calibration row gets there, so the false
+alarm rate is already below the target. I tried a lower reference level taken from the
+calibration rows instead, and it gave many more false alarms on new devices (see CHANGES.md).
 """
 from __future__ import annotations
 
@@ -20,16 +27,20 @@ def raw_in_batches(scorer, X: np.ndarray, batch: int = 8192) -> np.ndarray:
     return np.concatenate([scorer.raw(X[i:i + batch]) for i in range(0, len(X), batch)])
 
 
-def calibrate(scorer, X_cal: np.ndarray, dcfg: dict) -> dict:
+def calibrate(scorer, X_cal: np.ndarray, dcfg: dict, device: np.ndarray | None = None) -> dict:
     r = raw_in_batches(scorer, X_cal).astype(np.float64)
     dt = r - scorer.c0
     beta, cap_k = dcfg["ewma_beta"], dcfg["evidence_cap"]
     down, min_len = dcfg["hyst_down"], dcfg["hyst_min_len"]
     target, h_min = dcfg["target_far"], dcfg["min_threshold"]
+    groups = [slice(None)] if device is None else [np.flatnonzero(device == d) for d in np.unique(device)]
 
     def alarms_for(h: float) -> tuple[np.ndarray, np.ndarray]:
-        s = ewma_scores(dt, beta, cap_k * h)
-        return s, hysteresis_alarms(s, h, down, min_len)
+        s, alarms = np.empty(len(dt)), np.zeros(len(dt), dtype=bool)
+        for g in groups:
+            s[g] = ewma_scores(dt[g], beta, cap_k * h)
+            alarms[g] = hysteresis_alarms(s[g], h, down, min_len)
+        return s, alarms
 
     dt_max = float(np.max(dt)) if len(dt) else 0.0
     if dt_max <= h_min or alarms_for(h_min)[1].mean() <= target:
@@ -47,13 +58,14 @@ def calibrate(scorer, X_cal: np.ndarray, dcfg: dict) -> dict:
     s, alarms = alarms_for(h)
     # same "safe row" rule as the streaming detector
     safe = np.zeros(len(s), dtype=bool)
-    since = 10**9
-    for i in range(len(s)):
-        if alarms[i]:
-            since = 0
-            continue
-        since += 1
-        safe[i] = since > dcfg["safe_cooldown"] and s[i] < dcfg["safe_ratio"] * h
+    for g in groups:
+        since = 10**9
+        for i in np.arange(len(s))[g]:
+            if alarms[i]:
+                since = 0
+                continue
+            since += 1
+            safe[i] = since > dcfg["safe_cooldown"] and s[i] < dcfg["safe_ratio"] * h
     if safe.sum() < 10:  # very small calibration set: fall back to all non-alarm rows
         safe = ~alarms
     rs = r[safe]

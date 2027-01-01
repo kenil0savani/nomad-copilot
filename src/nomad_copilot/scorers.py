@@ -93,6 +93,10 @@ class HNSWBank:
         D[D < 0] = np.nan  # FAISS marks missing neighbours with -1 when the bank is small
         return np.where(np.isnan(D), np.nanmax(D, axis=1, keepdims=True), D)
 
+    def nearest(self, X: np.ndarray) -> np.ndarray:
+        """Position of the closest bank row for every row of X."""
+        return self.index.search(np.ascontiguousarray(X, dtype=np.float32), 1)[1][:, 0]
+
     @property
     def ntotal(self) -> int:
         return int(self.index.ntotal)

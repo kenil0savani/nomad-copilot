@@ -1,6 +1,11 @@
 """Online (streaming) detectors: single NOMAD / NOMADs and the NOMADo fusion.
 
-The detectors only ever see the feature rows X. They never receive test labels.
+The detectors only ever see the feature rows X, the device id of every row and the result of
+the burst check. They never receive test labels.
+
+Every device has its own smoothed score and alarm state, so an attack on one device cannot
+raise an alarm on the next row of another device. What is learned (threshold, reference level,
+normal index) is shared by all devices.
 
 Fixes from the thesis code:
 * Fix 1  - pseudo-labels: the model itself decides which rows are safe to learn
@@ -69,6 +74,15 @@ def hysteresis_alarms(s: np.ndarray, h: float, down: float, min_len: int) -> np.
     return alarms
 
 
+@dataclass
+class DeviceState:
+    """Smoothed score and alarm state of one device."""
+    s: float = 0.0
+    on: bool = False
+    run_len: int = 0
+    since_alarm: int = 10**9
+
+
 class StreamingDetector:
     """One NOMAD-type detector that scores and (optionally) adapts while streaming."""
 
@@ -95,9 +109,7 @@ class StreamingDetector:
         self.adwin = ADWIN(dcfg["adwin_delta"], dcfg["adwin_min_window"], dcfg["adwin_max_window"])
 
         # streaming state
-        self.s = 0.0
-        self.on, self.run_len = False, 0
-        self.since_alarm = 10**9
+        self.states: dict[int, DeviceState] = {}
         self.n_safe = 0
         self.n_learned = 0
 
@@ -109,29 +121,32 @@ class StreamingDetector:
         self.n_drifts = 0
 
     # ---------------------------------------------------------------- one row
-    def step(self, r: float) -> tuple[float, float, bool]:
+    def state(self, dev: int = 0) -> DeviceState:
+        return self.states.setdefault(dev, DeviceState())
+
+    def step(self, r: float, dev: int = 0) -> tuple[float, float, bool]:
         """Score one row (raw statistic r). Returns (smoothed score, threshold, own alarm)."""
-        cfg = self.cfg
+        cfg, st = self.cfg, self.state(dev)
         dt = r - self.c
         dt = 0.0 if dt < 0.0 else (self.cap if dt > self.cap else dt)
         beta = cfg["ewma_beta"]
-        self.s = beta * self.s + (1.0 - beta) * dt
+        st.s = beta * st.s + (1.0 - beta) * dt
 
         if self.adapt.threshold:
             self.h += cfg["thr_step"] * (self.h_target - self.h)
 
-        if not self.on:
-            if self.s >= self.h:
-                self.on, self.run_len = True, 1
-            alarm = self.on
+        if not st.on:
+            if st.s >= self.h:
+                st.on, st.run_len = True, 1
+            alarm = st.on
         else:
             alarm = True
-            self.run_len += 1
-            if self.s <= cfg["hyst_down"] * self.h and self.run_len >= cfg["hyst_min_len"]:
-                self.on, self.run_len = False, 0
-        return self.s, self.h, alarm
+            st.run_len += 1
+            if st.s <= cfg["hyst_down"] * self.h and st.run_len >= cfg["hyst_min_len"]:
+                st.on, st.run_len = False, 0
+        return st.s, self.h, alarm
 
-    def learn(self, x: np.ndarray, r: float, final_alarm: bool, teacher_ok: bool = False) -> bool:
+    def learn(self, x: np.ndarray, r: float, final_alarm: bool, teacher_ok: bool = False, dev: int = 0) -> bool:
         """Update the model from one row, using only the model's own decision.
 
         teacher_ok (NOMADo "cross-teaching" only): the attack-aware NOMADs is very sure
@@ -139,22 +154,22 @@ class StreamingDetector:
         traffic even while it still raises an alarm. This is how unknown-but-harmless
         traffic (for example a new device) can become "normal" without any labels.
         """
-        cfg = self.cfg
+        cfg, st = self.cfg, self.state(dev)
         if teacher_ok and (self.adapt.incremental or self.adapt.buffer):
-            self.since_alarm = 0 if final_alarm else self.since_alarm + 1
+            st.since_alarm = 0 if final_alarm else st.since_alarm + 1
             self._learn_reference_and_buffer(x, r)
             return True
         if final_alarm:
-            self.since_alarm = 0
+            st.since_alarm = 0
             return False
-        self.since_alarm += 1
-        safe = self.since_alarm > cfg["safe_cooldown"] and self.s < cfg["safe_ratio"] * self.h
+        st.since_alarm += 1
+        safe = st.since_alarm > cfg["safe_cooldown"] and st.s < cfg["safe_ratio"] * self.h
         if not safe or not self.adapt.any:
             return safe
         self.n_safe += 1
 
         if self.adapt.threshold and self.n_safe % cfg["adwin_every"] == 0:
-            if self.adwin.add(self.s):
+            if self.adwin.add(st.s):
                 self.n_drifts += 1
                 eps = 0.1 * self.h0
                 ratio = (self.adwin.mean + eps) / (self.s_ref + eps)
@@ -194,8 +209,9 @@ class StreamingDetector:
             self.n_added -= len(old)
 
     # ---------------------------------------------------------------- full stream
-    def run(self, X: np.ndarray) -> dict:
+    def run(self, X: np.ndarray, device: np.ndarray | None = None, burst: dict | None = None) -> dict:
         n = len(X)
+        dev = np.zeros(n, dtype=int) if device is None else np.asarray(device).astype(int)
         out = {k: np.empty(n, dtype=np.float32) for k in ("score", "threshold", "ref")}
         out["alarm"] = np.zeros(n, dtype=bool)
         bs = self.cfg["batch_size"]
@@ -204,11 +220,13 @@ class StreamingDetector:
             r = self.scorer.raw(Xb)  # scored with the CURRENT model
             for j in range(len(Xb)):
                 i = start + j
-                s, h, a = self.step(float(r[j]))
-                self.learn(Xb[j], float(r[j]), a)
+                s, h, a = self.step(float(r[j]), dev[i])
+                if burst is not None:
+                    a = a or bool(burst["alarm"][i])   # rows of a burst are never learned as normal
+                self.learn(Xb[j], float(r[j]), a, dev=dev[i])
                 out["score"][i], out["threshold"][i], out["ref"][i], out["alarm"][i] = s, h, self.c, a
             self.end_batch()
-        out["margin"] = (out["score"] - out["threshold"]) / np.maximum(out["threshold"], 1e-12)
+        out["margin"] = _with_burst((out["score"] - out["threshold"]) / np.maximum(out["threshold"], 1e-12), burst)
         return out
 
     def stats(self) -> dict:
@@ -224,6 +242,11 @@ class StreamingDetector:
         return st
 
 
+def _with_burst(margin: np.ndarray, burst: dict | None) -> np.ndarray:
+    """On rows where the burst check alarms, use the larger of the two margins."""
+    return margin if burst is None else np.where(burst["alarm"], np.maximum(margin, burst["margin"]), margin)
+
+
 def _sigmoid(z: float) -> float:
     return 1.0 / (1.0 + np.exp(-np.clip(z, -50, 50)))
 
@@ -232,7 +255,7 @@ class FusionDetector:
     """NOMADo: online fusion of an adaptive NOMAD and an adaptive NOMADs (thesis Alg. 2).
 
     Margins are relative to each detector's own threshold: m = (s - h) / h.
-    Final alarm = consensus OR supported NOMADs alarm OR fused-margin alarm.
+    Final alarm = consensus OR supported NOMADs alarm OR fused-margin alarm (OR burst check).
     No labels are used anywhere.
     """
 
@@ -240,13 +263,13 @@ class FusionDetector:
         self.det1, self.det2 = det1, det2
         self.cfg = ncfg
         self.rng = np.random.default_rng(seed)
-        self.on, self.run_len = False, 0
         self.recent_m2: deque = deque(maxlen=2000)
         self.bank_added = 0
         self.taught = 0
 
-    def run(self, X: np.ndarray) -> dict:
+    def run(self, X: np.ndarray, device: np.ndarray | None = None, burst: dict | None = None) -> dict:
         n = len(X)
+        dev = np.zeros(n, dtype=int) if device is None else np.asarray(device).astype(int)
         d1, d2, cfg, dcfg = self.det1, self.det2, self.cfg, self.det1.cfg
         out = {k: np.empty(n, dtype=np.float32) for k in ("score", "threshold", "s1", "h1", "s2", "h2")}
         out["alarm"] = np.zeros(n, dtype=bool)
@@ -254,40 +277,42 @@ class FusionDetector:
         bs = dcfg["batch_size"]
         grow = d2.adapt.bank_growth
         teach = d2.adapt.cross_teach
-        since2 = 10**9  # rows since NOMADs' own last alarm
+        states: dict[int, DeviceState] = {}   # fused alarm; since_alarm = rows since NOMADs' own last alarm
         for start in range(0, n, bs):
             Xb = X[start:start + bs]
             r1, r2 = d1.scorer.raw(Xb), d2.scorer.raw(Xb)
             new_bank = []
             for j in range(len(Xb)):
                 i = start + j
-                s1, h1, a1 = d1.step(float(r1[j]))
-                s2, h2, a2 = d2.step(float(r2[j]))
+                st = states.setdefault(dev[i], DeviceState())
+                s1, h1, a1 = d1.step(float(r1[j]), dev[i])
+                s2, h2, a2 = d2.step(float(r2[j]), dev[i])
                 m1 = (s1 - h1) / max(h1, 1e-12)
                 m2 = (s2 - h2) / max(h2, 1e-12)
                 w2 = float(np.clip(cfg["w2"] - 0.10 + 0.25 * _sigmoid(m2 - m1), 0.60, 0.90))
                 mf = (1.0 - w2) * m1 + w2 * m2
 
-                if not self.on:
+                if not st.on:
                     if mf >= 0.0:
-                        self.on, self.run_len = True, 1
-                    af = self.on
+                        st.on, st.run_len = True, 1
+                    af = st.on
                 else:
                     af = True
-                    self.run_len += 1
-                    if mf <= down and self.run_len >= dcfg["hyst_min_len"]:
-                        self.on, self.run_len = False, 0
+                    st.run_len += 1
+                    if mf <= down and st.run_len >= dcfg["hyst_min_len"]:
+                        st.on, st.run_len = False, 0
 
                 consensus = a1 and a2
                 supported = a2 and m1 > -cfg["support_q"]
-                final = consensus or supported or af
+                in_burst = burst is not None and bool(burst["alarm"][i])
+                final = consensus or supported or af or in_burst
 
-                since2 = 0 if a2 else since2 + 1
-                teacher_ok = (teach and not a2 and since2 > dcfg["safe_cooldown"]
+                st.since_alarm = 0 if a2 or in_burst else st.since_alarm + 1
+                teacher_ok = (teach and not a2 and not in_burst and st.since_alarm > dcfg["safe_cooldown"]
                               and float(r2[j]) <= d2.r_teach)
                 self.taught += int(teacher_ok)
-                d1.learn(Xb[j], float(r1[j]), final, teacher_ok=teacher_ok)
-                d2.learn(Xb[j], float(r2[j]), final)
+                d1.learn(Xb[j], float(r1[j]), final, teacher_ok=teacher_ok, dev=dev[i])
+                d2.learn(Xb[j], float(r2[j]), final, dev=dev[i])
 
                 if final and consensus:
                     self.recent_m2.append(m2)
@@ -304,7 +329,7 @@ class FusionDetector:
             if new_bank:
                 d2.scorer.add_bank(np.stack(new_bank))
                 self.bank_added += len(new_bank)
-        out["margin"] = out["score"]
+        out["margin"] = _with_burst(out["score"], burst)
         return out
 
     def stats(self) -> dict:

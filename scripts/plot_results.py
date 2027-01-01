@@ -1,8 +1,8 @@
 """Make the result figures from a finished experiment.
 
-    python scripts/plot_results.py --results results
+    python scripts/plot_results.py --results results/main
 
-Creates in results/figures/:
+Creates in <results>/figures/:
   ablation.png        - F1, FAR after the drift and PR-AUC for every model and variant
   far_over_time.png   - false alarm rate over time, static vs adaptive (drift marked)
   score_timeline.png  - score and threshold over time with attack episodes shaded
@@ -29,6 +29,9 @@ VARIANT_COLOURS = {
     "full": "#f2a600",
     "full+bank_growth": "#ee7fac",
     "full+cross_teach": "#008a17",
+    "static+burst": "#7a4fd0",
+    "full+burst": "#b3372f",
+    "full+cross_teach+burst": "#5a5a5a",
 }
 TEXT, TEXT2, GRID, SHADE = "#191919", "#666666", "#e6e6e6", "#ececec"
 MODELS = ["NOMAD", "NOMADs", "NOMADo"]
@@ -42,7 +45,7 @@ plt.rcParams.update({
 
 def ablation(df: pd.DataFrame, out: Path) -> None:
     metrics = [("f1", "F1"), ("far_after_drift", "False alarm rate after drift"), ("pr_auc", "PR-AUC")]
-    base = df[df.model == "baseline"].mean(numeric_only=True)
+    base = df[df.variant == "always_alarm"].mean(numeric_only=True)
     fig, axes = plt.subplots(1, 3, figsize=(13, 4.2))
     for ax, (col, title) in zip(axes, metrics):
         x = 0.0
@@ -63,7 +66,6 @@ def ablation(df: pd.DataFrame, out: Path) -> None:
             top = float(df[df.model != "baseline"][col].max())
             ax.set_ylim(0, top * 1.35 if top > 0 else 0.01)
             ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=1))
-            title += "  (always alarm = 100%)"
         else:
             if col in base:
                 ax.axhline(base[col], color=TEXT2, lw=1, ls="--")
@@ -73,8 +75,8 @@ def ablation(df: pd.DataFrame, out: Path) -> None:
         ax.grid(axis="x", visible=False)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in VARIANT_COLOURS.values()]
     handles.append(plt.Line2D([0], [0], color=TEXT2, lw=1, ls="--"))
-    fig.legend(handles, list(VARIANT_COLOURS) + ["always-alarm baseline"], loc="lower center", ncol=7)
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.legend(handles, list(VARIANT_COLOURS) + ["always-alarm baseline"], loc="lower center", ncol=5)
+    fig.tight_layout(rect=(0, 0.12, 1, 1))
     fig.savefig(out / "ablation.png", dpi=150)
     plt.close(fig)
 
@@ -89,7 +91,7 @@ def _rolling_far(y, alarm, window):
 
 def far_over_time(arr, out: Path, window: int) -> None:
     y, drift = arr["y"], int(arr["drift_index"])
-    pairs = {"NOMAD": ("static", "full"), "NOMADs": ("static", "full"), "NOMADo": ("static", "full+cross_teach")}
+    pairs = {"NOMAD": ("static", "full"), "NOMADs": ("static", "static+burst"), "NOMADo": ("static", "full+cross_teach")}
     fig, axes = plt.subplots(3, 1, figsize=(12, 7.5), sharex=True)
     t = np.arange(len(y))
     step = max(1, len(y) // 3000)
@@ -137,7 +139,7 @@ def score_timeline(arr, episodes, out: Path, model: str = "NOMAD") -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--results", default="results")
+    ap.add_argument("--results", default="results/main")
     ap.add_argument("--seed", type=int, default=None, help="seed with saved arrays (found automatically)")
     ap.add_argument("--window", type=int, default=2000)
     a = ap.parse_args()

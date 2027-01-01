@@ -43,14 +43,17 @@ def score_mode(results: list[dict], truth: dict) -> dict:
 
 
 def detector_baselines(alerts: list[dict], truth: dict, ids: set) -> list[dict]:
-    """What you get without any triage: trust every alarm, or rank by the detector score."""
+    """What you get without any triage: call every alert an attack, or call every alert a false alarm."""
     al = [a for a in alerts if a["id"] in ids]
     is_att = np.array([truth[a["id"]]["is_attack"] for a in al])
     trust = {"mode": "trust_every_alarm", "alerts": len(al), "real_attacks": int(is_att.sum()),
              "verdict_accuracy": float(is_att.mean()), "attacks_caught": 1.0, "attacks_dismissed": 0.0,
              "false_alarms_dismissed": 0.0, "unsure_rate": 0.0,
              "risk_auc": _auc(is_att, [a["peak_ratio"] for a in al])}
-    return [trust]
+    none = {"mode": "dismiss_every_alarm", "alerts": len(al), "real_attacks": int(is_att.sum()),
+            "verdict_accuracy": float((~is_att).mean()), "attacks_caught": 0.0, "attacks_dismissed": 1.0,
+            "false_alarms_dismissed": 1.0, "unsure_rate": 0.0}
+    return [trust, none]
 
 
 def evaluate_all(alerts: list[dict], truth_list: list[dict], results: dict[str, list[dict]],

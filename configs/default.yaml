@@ -22,7 +22,7 @@ features:
   clip: 20.0                 # clip scaled values to [-clip, clip]
   ae_hidden: [256, 128, 64]
   ae_dropout: 0.1
-  ae_epochs: 50
+  ae_epochs: 150            # upper limit; early stopping normally ends training before this
   ae_batch_size: 256
   ae_patience: 5
   ae_val_split: 0.15
@@ -69,6 +69,9 @@ detector:
   buffer_update_size: 2000   # add to FAISS when this many rows are collected
   buffer_max: 20000          # newest added rows kept in the index; the oldest are removed
 
+burst:
+  window: 50                 # last rows of one device; finds floods that look normal row by row (burst.py)
+
 nomado:
   w2: 0.85                   # base weight of NOMADs in the fusion
   support_q: 0.10            # NOMADs may alarm alone if NOMAD is not more than 10% below its own threshold
@@ -78,14 +81,14 @@ nomado:
 experiment:
   # seed 0 was used while developing the code (quick runs), so the reported results use other seeds
   seeds: [1, 2, 3]
-  out_dir: results
-  save_arrays_seed: 1        # save full score arrays (for plots and the LLM step) for this seed
+  out_dir: results/main
+  save_arrays_seeds: [1, 2, 3]   # save full score arrays (for plots and the LLM step) for these seeds
 
 copilot:
   # Part 2: LLM triage assistant (scripts/run_copilot.py)
-  results_dir: results/final       # where Part 1 saved stream_seed_X.npz
-  detector: NOMAD|static           # alarms to triage (about 2% false alarms, so a realistic mix)
-  second_detector: NOMADs|full     # its agreement is one of the alert facts
+  results_dir: results/main        # same as experiment.out_dir (tested)
+  detector: NOMAD|static+burst     # alarms to triage (about 2% false alarms, so a realistic mix)
+  second_detector: NOMADs|full     # its agreement is one of the alert facts (without the burst check)
   merge_gap: 50                    # alarmed rows of one device closer than this form one alert
   min_alarm_rows: 3                # smaller alarm groups are ignored
   baseline_rows: 500               # earlier normal rows of the same device used for comparison
@@ -99,6 +102,6 @@ copilot:
   num_predict: 300
   top_k_notes: 3
   skip_notes: [response_playbook]  # notes for people only, not retrieved for the model
-  # safety rule (fixed before the seed 2 test, see docs/safety_rule_plan.md)
-  safety_min_rate_rise: 100        # extreme rise in packet counts ...
-  safety_min_agree: 0.9            # ... that the second detector also alarmed on
+  # safety rule version 2 (fixed before the seed 3 test, see docs/safety_rule_plan_v2.md)
+  safety_min_agree: 0.5            # NOMADs or the burst check alarmed on half of the rows ...
+  safety_min_rows: 20              # ... of an alert with at least this many alarm rows

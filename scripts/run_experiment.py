@@ -2,8 +2,9 @@
 
 Examples:
     python scripts/run_experiment.py                          # real data, 3 seeds
+    python scripts/run_experiment.py --resume                 # continue after an interrupted run
     python scripts/run_experiment.py --quick                  # 1 seed, smaller stream (first check)
-    python scripts/run_experiment.py --seeds 2 --save-arrays-seed 2 --out-dir results/seed2   # new alerts for Part 2
+    python scripts/run_experiment.py --seeds 4 --save-arrays-seeds 4 --out-dir results/seed4   # an extra seed
     python scripts/run_experiment.py --data-dir data/fake --fake   # fake data, only to test the code
 """
 from __future__ import annotations
@@ -19,14 +20,14 @@ from nomad_copilot.config import load_config  # noqa: E402
 from nomad_copilot.experiment import run_experiment  # noqa: E402
 
 # quick check: smaller stream and seed 0 (the development seed)
-QUICK = {"data": {"max_rows_per_new_device": 5000}, "experiment": {"seeds": [0], "save_arrays_seed": 0}}
+QUICK = {"data": {"max_rows_per_new_device": 5000}, "experiment": {"seeds": [0], "save_arrays_seeds": [0], "out_dir": "results/quick"}}
 # settings for the tiny fake files (the real files are much bigger)
 FAKE = {
     "data": {"max_rows_per_new_device": 3000, "attack_bank_size": 2000},
     "stream": {"warmup_rows": 500, "episode_len": [150, 500], "chunk_rows": 100},
     "features": {"ae_epochs": 5},
     "detector": {"adwin_min_window": 100, "buffer_update_size": 200, "buffer_max": 2000},
-    "experiment": {"seeds": [0], "save_arrays_seed": 0, "out_dir": "results/fake"},
+    "experiment": {"seeds": [0], "save_arrays_seeds": [0], "out_dir": "results/fake"},
 }
 
 
@@ -39,8 +40,9 @@ def main() -> None:
     ap.add_argument("--quick", action="store_true", help="1 seed and a smaller stream")
     ap.add_argument("--fake", action="store_true", help="settings for the small fake test files")
     ap.add_argument("--features", choices=["autoencoder", "pca"], default=None)
-    ap.add_argument("--save-arrays-seed", type=int, default=None,
-                    help="save the full score arrays of this seed (needed for Part 2)")
+    ap.add_argument("--save-arrays-seeds", type=int, nargs="*", default=None,
+                    help="save the full score arrays of these seeds (needed for Part 2)")
+    ap.add_argument("--resume", action="store_true", help="skip seeds that an interrupted run already finished")
     a = ap.parse_args()
 
     overrides: dict = {}
@@ -55,8 +57,8 @@ def main() -> None:
         overrides = deep_update(overrides, {"experiment": {"out_dir": a.out_dir}})
     if a.features:
         overrides = deep_update(overrides, {"features": {"method": a.features}})
-    if a.save_arrays_seed is not None:
-        overrides = deep_update(overrides, {"experiment": {"save_arrays_seed": a.save_arrays_seed}})
+    if a.save_arrays_seeds is not None:
+        overrides = deep_update(overrides, {"experiment": {"save_arrays_seeds": a.save_arrays_seeds}})
 
     cfg = load_config(a.config, overrides)
     # relative paths are relative to the repo root
@@ -64,7 +66,7 @@ def main() -> None:
         p = Path(cfg[section][key])
         if not p.is_absolute():
             cfg[section][key] = str(ROOT / p)
-    run_experiment(cfg, a.seeds if a.seeds else None)
+    run_experiment(cfg, a.seeds if a.seeds else None, resume=a.resume)
 
 
 if __name__ == "__main__":

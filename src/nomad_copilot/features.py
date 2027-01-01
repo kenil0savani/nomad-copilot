@@ -18,6 +18,18 @@ def signed_log(X: np.ndarray) -> np.ndarray:
     return np.sign(X) * np.log1p(np.abs(X))
 
 
+def validation_mask(n: int, frac: float, block: int = 500) -> np.ndarray:
+    """True for validation rows: blocks of consecutive rows, evenly spread over all rows.
+
+    The train rows are ordered by device, so "the last 15%" (Keras validation_split)
+    would be one device only. Whole blocks are used instead of single random rows,
+    because neighbouring rows are nearly the same and would make validation too easy.
+    """
+    block = max(1, min(block, n // 40))   # small data: smaller blocks
+    b = np.arange(n) // block
+    return np.floor((b + 1) * frac) > np.floor(b * frac)
+
+
 class FeaturePipeline:
     def __init__(self, cfg: dict, seed: int = 0):
         self.cfg = cfg
@@ -65,7 +77,9 @@ class FeaturePipeline:
         tf.keras.utils.set_random_seed(self.seed)
         rng = np.random.default_rng(self.seed)
         if len(Xp) > self.cfg["ae_max_train_rows"]:
-            Xp = Xp[rng.choice(len(Xp), self.cfg["ae_max_train_rows"], replace=False)]
+            Xp = Xp[np.sort(rng.choice(len(Xp), self.cfg["ae_max_train_rows"], replace=False))]
+        val = validation_mask(len(Xp), self.cfg["ae_val_split"])
+        X_fit, X_val = Xp[~val], Xp[val]
 
         d_in, act, drop = Xp.shape[1], "elu", self.cfg["ae_dropout"]
         inp = layers.Input(shape=(d_in,))
@@ -85,10 +99,10 @@ class FeaturePipeline:
         ae = Model(inp, out)
         ae.compile(optimizer="adam", loss="mse")
         hist = ae.fit(
-            Xp, Xp,
+            X_fit, X_fit,
             epochs=self.cfg["ae_epochs"],
             batch_size=self.cfg["ae_batch_size"],
-            validation_split=self.cfg["ae_val_split"],
+            validation_data=(X_val, X_val),
             shuffle=True,
             verbose=0,
             callbacks=[

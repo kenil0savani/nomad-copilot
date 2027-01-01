@@ -1,10 +1,11 @@
 """Alert triage: an LLM (with or without retrieved notes) or a simple rule baseline."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
-from .alerts import _max_rate_rise, evidence_text, retrieval_query
+from .alerts import evidence_text, retrieval_query
 
 VERDICTS = ["attack", "false_alarm", "unsure"]
 TYPES = ["scan", "tcp_flood", "udp_flood", "junk", "combo", "unknown", "none"]
@@ -112,12 +113,22 @@ class LLMTriage:
         self.llm, self.kb, self.top_k = llm, kb, top_k
         self.mode = "llm_rag" if kb is not None else "llm_only"
 
+    def key(self, alert: dict) -> str:
+        """Changes when the model, its settings, the prompt, the notes or the alert change.
+
+        Saved with every answer, so an old answer is never reused for a different question."""
+        kb = None if self.kb is None else [getattr(self.kb.embedder, "name", "?"), self.top_k, retrieval_query(alert),
+                                           [[n.id, n.title, n.text] for n in self.kb.notes]]
+        parts = [getattr(self.llm, "model", "?"), getattr(self.llm, "options", None),
+                 getattr(self.llm, "think", None), SYSTEM, TASK, SCHEMA, evidence_text(alert), kb]
+        return hashlib.sha1(json.dumps(parts, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
     def __call__(self, alert: dict) -> dict:
         notes = self.kb.search(retrieval_query(alert), self.top_k) if self.kb is not None else None
         system, user, id_map = build_prompt(alert, notes)
         res = self.llm.chat(system, user, SCHEMA)
         out = parse_response(res.text, id_map)
-        out.update({"id": alert["id"], "mode": self.mode, "model": getattr(self.llm, "model", "?"),
+        out.update({"id": alert["id"], "key": self.key(alert), "mode": self.mode, "model": getattr(self.llm, "model", "?"),
                     "retrieved": [n.id for n, _ in notes] if notes else [],
                     "seconds": round(res.seconds, 2), "prompt_tokens": res.prompt_tokens,
                     "output_tokens": res.output_tokens, "raw": res.text})
@@ -147,6 +158,8 @@ def rule_triage(alert: dict) -> dict:
 
     if verdict == "false_alarm":
         kind = "none"
+    elif alert.get("closest_attack"):
+        kind = alert["closest_attack"]["type"]
     elif new_conn_jump >= 0.5 and ev["socket_pkts_10s"]["alert"] <= 2:
         kind = "scan" if ev["host_pkt_size"]["alert"] < 80 else "udp_flood"
     elif rate >= 5:
@@ -160,22 +173,37 @@ def rule_triage(alert: dict) -> dict:
             "seconds": 0.0, "prompt_tokens": 0, "output_tokens": 0, "raw": ""}
 
 
-def apply_safety_rule(result: dict, alert: dict, min_rate_rise: float = 100.0, min_agree: float = 0.9) -> dict:
-    """Never dismiss an alert with an extreme packet count rise that both detectors agree on.
+def strong_agreement(alert: dict, min_agree: float = 0.5, min_rows: int = 20) -> bool:
+    """A second check (NOMADs or the burst check) alarmed on enough rows of a longer alert."""
+    support = max(alert.get("second_detector_agree") or 0.0, alert.get("burst_share") or 0.0)
+    return support >= min_agree and alert["alarm_rows"] >= min_rows
 
-    Designed after the seed 1 results, fixed in the code BEFORE running seed 2, and only
-    reported as a result on seed 2 (new alerts).
+
+def apply_safety_rule(result: dict, alert: dict, min_agree: float = 0.5, min_rows: int = 20) -> dict:
+    """Never dismiss an alert of `min_rows` rows or more that a second check also alarmed on.
+
+    Version 2, designed on the old seed 1 and seed 2 alerts and fixed BEFORE the seed 3 test
+    (docs/safety_rule_plan_v2.md). Version 1 needed a packet count rise of 100x, so it could
+    not protect weak scans.
     """
     out = dict(result)
     out["mode"] = result["mode"] + "_safe"
-    agree = alert.get("second_detector_agree")
-    rise = _max_rate_rise(alert)
-    fires = agree is not None and agree >= min_agree and rise >= min_rate_rise
-    out["safety_override"] = bool(fires and result["verdict"] != "attack")
+    out["safety_override"] = bool(strong_agreement(alert, min_agree, min_rows) and result["verdict"] != "attack")
     if out["safety_override"]:
         out["verdict"], out["risk"] = "attack", "high"
         if out["attack_type"] == "none":
-            out["attack_type"] = "unknown"
-        out["explanation"] = (f"[Safety rule: packet count rise x{rise:,.0f} and both detectors agree, "
+            out["attack_type"] = (alert.get("closest_attack") or {}).get("type", "unknown")
+        out["explanation"] = (f"[Safety rule: {alert['alarm_rows']} alarm rows and a second check agrees, "
                               f"so this is not dismissed. Model said: {result['verdict']}.] " + out["explanation"])
     return out
+
+
+def second_check_triage(alert: dict, min_agree: float = 0.5, min_rows: int = 0) -> dict:
+    """Baselines without an LLM: attack if a second check agrees (with min_rows > 0 = the safety rule alone)."""
+    attack = strong_agreement(alert, min_agree, min_rows)
+    kind = (alert.get("closest_attack") or {}).get("type", "unknown") if attack else "none"
+    return {"id": alert["id"], "mode": "safety_rule_only" if min_rows else "second_check_only", "model": "none",
+            "verdict": "attack" if attack else "false_alarm", "attack_type": kind,
+            "risk": "high" if attack else "low", "explanation": "", "notes_used": [], "bad_citations": [],
+            "next_steps": [], "json_valid": True, "retrieved": [], "seconds": 0.0, "prompt_tokens": 0,
+            "output_tokens": 0, "raw": ""}

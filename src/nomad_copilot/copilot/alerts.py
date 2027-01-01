@@ -2,7 +2,8 @@
 
 Rules that keep the evaluation honest:
 * An alert is built ONLY from things a real system knows: alarms, scores, device ids,
-  raw traffic statistics and which devices the detector was trained on.
+  raw traffic statistics, which devices the detector was trained on, and the known attack
+  examples in the NOMADs attack bank (these never appear in the test stream).
 * The "normal" comparison uses only rows of the same device that came BEFORE the alert
   and were not alarmed (no look into the future).
 * The true labels are written to a separate "truth" record that is used only for scoring.
@@ -79,6 +80,12 @@ def _baseline_rows(start: int, dev: int, device: np.ndarray, alarm: np.ndarray, 
     return before if len(before) >= MIN_BASELINE_ROWS else before[:0]
 
 
+def _closest_type(names: np.ndarray) -> dict:
+    """Most common attack category among the closest attack-bank rows of the alarmed rows."""
+    cats, n = np.unique([attack_category(s) for s in names], return_counts=True)
+    return {"type": str(cats[n.argmax()]), "share": float(n.max() / n.sum())}
+
+
 def _feature_index(columns: list[str] | None) -> dict[str, int]:
     names = columns if columns and set(c for _, c, _ in KEY_FEATURES) <= set(columns) else NBAIOT_COLUMNS
     return {c: names.index(c) for c in names}
@@ -87,7 +94,8 @@ def _feature_index(columns: list[str] | None) -> dict[str, int]:
 def build_alerts(X_raw: np.ndarray, alarm: np.ndarray, margin: np.ndarray, device: np.ndarray,
                  known_devices, second_alarm: np.ndarray | None = None, columns: list[str] | None = None,
                  merge_gap: int = 50, min_rows: int = 3, baseline_rows: int = 500,
-                 detector: str = "", y: np.ndarray | None = None, source: np.ndarray | None = None):
+                 detector: str = "", burst_alarm: np.ndarray | None = None,
+                 closest_attack: np.ndarray | None = None, y: np.ndarray | None = None, source: np.ndarray | None = None):
     """Return (alerts, truth). `y` and `source` are only used for the truth records."""
     alarm = np.asarray(alarm).astype(bool)
     device = np.asarray(device)
@@ -124,6 +132,10 @@ def build_alerts(X_raw: np.ndarray, alarm: np.ndarray, margin: np.ndarray, devic
             "mean_ratio": float(ratio.mean()),
             "second_detector_agree": (float(np.mean(np.asarray(second_alarm)[arows].astype(bool)))
                                       if second_alarm is not None else None),
+            "burst_share": (float(np.mean(np.asarray(burst_alarm)[arows].astype(bool)))
+                            if burst_alarm is not None else None),
+            "closest_attack": (_closest_type(np.asarray(closest_attack)[arows])
+                               if closest_attack is not None else None),
             "normal_rows_used": int(len(base)),
             "evidence": evidence,
             "new_connection_share": new_conn,
@@ -188,6 +200,12 @@ def evidence_text(alert: dict) -> str:
     ]
     if alert.get("second_detector_agree") is not None:
         lines.append(f"A second detector also alarmed on {alert['second_detector_agree']:.0%} of these rows.")
+    if alert.get("burst_share"):
+        lines.append(f"The burst check (a long run of one-packet sockets) alarmed on {alert['burst_share']:.0%} of these rows.")
+    if alert.get("closest_attack"):
+        c = alert["closest_attack"]
+        lines.append(f"If this is an attack, the closest known attack examples are of type {c['type']} "
+                     f"({c['share']:.0%} of the rows). This line does not say whether it is an attack.")
     if alert["normal_rows_used"] == 0:
         lines.append("No earlier normal traffic of this device is available for comparison.")
     else:

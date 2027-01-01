@@ -1,7 +1,10 @@
 """Build honest train / calibration / test data and a realistic test stream.
 
 Fixes from the thesis code:
-* Fix 3  - attack-bank rows and test attack rows never overlap.
+* Fix 3  - attack-bank rows and test attack rows never overlap. N-BaIoT repeats
+           identical rows inside files and across devices, so separate row positions
+           are not enough: rows are also compared by content. Copies are dropped from
+           the bank / train / calibration side, so the test stream itself is unchanged.
 * Fix 4  - thresholds are calibrated on a separate benign calibration split.
 * Fix 11 - the test stream is mostly normal traffic with short attack episodes,
            and rows inside each file keep their recorded order (no shuffling).
@@ -11,6 +14,7 @@ Fixes from the thesis code:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import blake2b
 
 import numpy as np
 
@@ -21,7 +25,9 @@ from .data import DataFile, read_rows
 class StreamData:
     X_train: np.ndarray          # benign, train devices, first 70% of each file
     X_cal: np.ndarray            # benign, train devices, next 10% of each file
+    cal_device: np.ndarray       # device id of every calibration row
     X_bank: np.ndarray           # attacks for the NOMADs attack bank (never in the stream)
+    bank_source: np.ndarray      # attack type of every bank row, e.g. "mirai.ack"
     X: np.ndarray                # test stream
     y: np.ndarray                # 0 = benign, 1 = attack (ONLY used for evaluation)
     device: np.ndarray           # device id of every stream row
@@ -47,6 +53,33 @@ def _split_points(n: int, fracs) -> tuple[int, int]:
     a = int(round(n * fracs[0]))
     b = int(round(n * (fracs[0] + fracs[1])))
     return a, b
+
+
+def _row_keys(X: np.ndarray) -> list[bytes]:
+    """A short hash of the content of every row (equal rows get equal keys)."""
+    X = np.ascontiguousarray(X, dtype=np.float32) + 0.0   # + 0.0 turns -0.0 into 0.0
+    return [blake2b(row, digest_size=16).digest() for row in X]
+
+
+def _drop_seen(X: np.ndarray, seen: set[bytes]) -> tuple[np.ndarray, list[bytes], np.ndarray]:
+    """Remove the rows whose content is in `seen`. Returns the kept rows, their keys and the mask."""
+    keys = _row_keys(X)
+    keep = np.array([k not in seen for k in keys], dtype=bool)
+    return X[keep], [k for k in keys if k not in seen], keep
+
+
+def _pick_bank(cands: np.ndarray, order: np.ndarray, size: int, seen: set[bytes]) -> np.ndarray:
+    """Positions of the first `size` candidates (in `order`) that are neither in `seen` nor repeated."""
+    taken, picked = set(seen), []
+    for i in range(0, len(order), 4096):
+        part = order[i:i + 4096]
+        for j, key in zip(part, _row_keys(cands[part])):
+            if key not in taken:
+                taken.add(key)
+                picked.append(j)
+                if len(picked) == size:
+                    return np.array(picked, dtype=int)
+    return np.array(picked, dtype=int)
 
 
 def _interleave(blocks: list[tuple[np.ndarray, int]], chunk: int, rng) -> tuple[np.ndarray, np.ndarray]:
@@ -82,12 +115,13 @@ def build_stream(files: list[DataFile], cfg, seed: int) -> StreamData:
         raise FileNotFoundError(f"No benign file for device(s): {sorted(missing)}")
 
     # ---- 1) benign rows of known devices: train / calibration / test, in recorded order
-    X_train, X_cal, test_before, test_after = [], [], [], []
+    X_train, X_cal, cal_dev, test_before, test_after = [], [], [], [], []
     for dev in sorted(train_devs):
         X = read_rows(benign[dev].path)
         a, b = _split_points(len(X), dcfg["split"])
         X_train.append(X[:a])
         X_cal.append(X[a:b])
+        cal_dev.append(np.full(b - a, dev, dtype=np.int16))
         test = X[b:]
         half = len(test) // 2
         test_before.append((test[:half], dev))   # phase 1: before new devices join
@@ -107,16 +141,23 @@ def build_stream(files: list[DataFile], cfg, seed: int) -> StreamData:
     drift_benign_pos = len(phase1)
 
     # ---- 3) attack bank: first part of each attack file of KNOWN devices only
-    bank_parts = []
+    bank_parts, bank_labels = [], []
     bank_end = {}
     for f in attacks:
         end = int(f.n_rows * dcfg["attack_bank_frac"]) if f.device in train_devs else 0
         bank_end[f.path] = end
         if end > 0:
             bank_parts.append(read_rows(f.path, 0, end))
-    X_bank = np.concatenate(bank_parts) if bank_parts else np.empty((0, benign_X.shape[1]), np.float32)
-    if len(X_bank) > dcfg["attack_bank_size"]:
-        X_bank = X_bank[rng.choice(len(X_bank), dcfg["attack_bank_size"], replace=False)]
+            bank_labels += [f.label] * len(bank_parts[-1])
+    bank_cands = np.concatenate(bank_parts) if bank_parts else np.empty((0, benign_X.shape[1]), np.float32)
+    del bank_parts
+    bank_size = dcfg["attack_bank_size"]
+    bank_order = np.arange(len(bank_cands))
+    if len(bank_cands) > bank_size:
+        first_pick = rng.choice(len(bank_cands), bank_size, replace=False)
+        # the other candidates replace dropped copies; own rng, so the stream stays the same
+        others = np.setdiff1d(bank_order, first_pick)
+        bank_order = np.concatenate([first_pick, np.random.default_rng([seed, 3]).permutation(others)])
 
     # ---- 4) plan attack episodes (rows AFTER bank_end only -> no overlap with the bank)
     n_benign = len(benign_X)
@@ -183,11 +224,20 @@ def build_stream(files: list[DataFile], cfg, seed: int) -> StreamData:
     for ep in episodes:
         ep["path"] = str(ep["path"])
 
+    # ---- 6) no copy of a stream row may be used for training, calibration or the attack bank
+    X_stream = np.concatenate(X_parts)
+    seen = set(_row_keys(X_stream))
+    picked = _pick_bank(bank_cands, bank_order, bank_size, seen)
+    X_cal_clean, cal_keys, cal_keep = _drop_seen(np.concatenate(X_cal), seen)
+    X_train_clean, _, _ = _drop_seen(np.concatenate(X_train), seen | set(cal_keys))
+
     return StreamData(
-        X_train=np.concatenate(X_train),
-        X_cal=np.concatenate(X_cal),
-        X_bank=X_bank.reshape(-1, nf),
-        X=np.concatenate(X_parts),
+        X_train=X_train_clean,
+        X_cal=X_cal_clean,
+        cal_device=np.concatenate(cal_dev)[cal_keep],
+        X_bank=bank_cands[picked].reshape(-1, nf),
+        bank_source=np.array(bank_labels, dtype=str)[picked],
+        X=X_stream,
         y=np.concatenate(y_parts),
         device=np.concatenate(d_parts),
         source=np.concatenate(s_parts).astype(str),

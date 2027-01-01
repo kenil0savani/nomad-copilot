@@ -15,7 +15,7 @@ The fix numbers below are the same ones I use in comments in the code.
 |---|---|---|---|
 | 1 | Test labels (`y_test == 0`) decided which rows the model learned from | Pseudo-labels instead. A row is learned only if the model itself has no alarm now, had no alarm in the last 50 rows, and the score is below the threshold | `detector.py` `StreamingDetector.learn` |
 | 2 | The "benign guard" in NOMADo used labels to delete false alarms on benign rows | Removed, the fusion never sees labels | `detector.py` `FusionDetector` |
-| 3 | The NOMADs attack bank came from the test set and was still inside it | Bank rows now come from the first 10% of each attack file of the known devices, and test attacks only from the rest | `stream.py` |
+| 3 | The NOMADs attack bank came from the test set and was still inside it | Bank rows now come from the first 10% of each attack file of the known devices, and test attacks only from the rest. Copies of test rows are removed too (see "A second leak" below) | `stream.py` |
 | 4 | Thresholds were calibrated on the benign test rows | A separate split in recorded order, 70% train, 10% calibration and 20% test | `stream.py`, `calibrate.py` |
 
 ## Adaptive parts that did not really adapt
@@ -77,6 +77,89 @@ The overall false alarm rate was also hiding the fact that the drift hit only so
 device, a FAR table per device and a detection table per attack episode. I also added the
 `only_incremental` and `only_buffer` variants, since the ablation was only cumulative before.
 
+## A second leak, found after the first results
+
+The first results of this repo (NOMADs F1 0.92) still had a leak. I had split the attack files by
+row position, but N-BaIoT repeats identical rows inside files and across devices, so the same
+content was on both sides.
+
+| Seed | Stream rows with a copy in the attack bank | Share of the stream attack rows | Stream rows with a copy in the train rows |
+|---|---|---|---|
+| 1 | 6,651 | 24% | 11,881 |
+| 2 | 3,426 | 13% | 11,879 |
+| 3 | 2,996 | 11% | 11,879 |
+
+My leak test did not notice it, because the fake test data had no repeated rows. I fixed three
+things and then ran everything again.
+
+The first fix is for the repeated rows (`stream.py`). Rows are now compared by content. Every copy of a
+test row is dropped from the bank, train and calibration rows, and the bank has no repeated rows any
+more. The test streams did not change, so old and new results can be compared. The train rows went from
+237,409 to about 211,500. New tests plant repeated rows in the fake data and also check the real data if
+it is there.
+
+The second is the autoencoder validation (`features.py`). Keras took the last 15% of the rows, and
+because the rows are ordered by device, that was only device 5. Now blocks of 500 rows are spread evenly
+over all five devices.
+
+The third is the epoch limit (`default.yaml`). All old runs stopped at the limit of 50 epochs. With a
+limit of 150, early stopping ended them after 83, 105 and 106 epochs.
+
+| Model | F1 before | F1 after | FAR before | FAR after |
+|---|---|---|---|---|
+| NOMAD static | 0.814 ± 0.052 | 0.848 ± 0.030 | 2.00% | 2.35% |
+| NOMAD + ADWIN threshold | 0.677 ± 0.026 | 0.660 ± 0.076 | 0.47% | 0.32% |
+| NOMAD + incremental L_K only | 0.762 ± 0.038 | 0.816 ± 0.025 | 0.58% | 0.40% |
+| NOMAD full | 0.752 ± 0.094 | 0.833 ± 0.033 | 1.74% | 1.54% |
+| NOMADs static | 0.922 ± 0.058 | 0.901 ± 0.034 | 0.35% | 0.40% |
+| NOMADo full + cross-teaching | 0.923 ± 0.058 | 0.903 ± 0.033 | 0.35% | 0.35% |
+
+For NOMADs the difference comes mostly from seed 3, where F1 went from 0.992 to 0.929. Its two
+gafgyt TCP floods (2,983 rows) were caught before and are missed now, which fits the 2,996 copied
+rows of that seed. All three fixes were in the same run, so I cannot say exactly how much each one
+changed.
+
+This table is from right after these fixes. The numbers changed a little again with the next changes.
+
+## The floods, and state per device
+
+After the leak was gone, every variant missed all 10 gafgyt TCP and UDP flood episodes. For the next
+changes I used only the development seeds 0, 10 and 11, and then ran seeds 1, 2 and 3 once.
+
+The burst check (`burst.py`) alarms when most of the last 50 rows of a device belong to sockets with only
+one packet. The threshold comes from normal calibration rows. Burst rows are never learned as normal.
+`burst_only` is in the results as a baseline, to show how much this simple check does alone.
+
+I also gave every device its own state (`detector.py`, `calibrate.py`). Before, the smoothed score and
+the alarm state were shared by all devices, so an attack on one device could carry an alarm into the next
+device's rows. This changed F1 very little.
+
+| Model | F1 without burst check | F1 with it | FAR without | FAR with |
+|---|---|---|---|---|
+| NOMAD static | 0.846 ± 0.030 | 0.933 ± 0.005 | 2.43% | 2.44% |
+| NOMAD full | 0.835 ± 0.016 | 0.951 ± 0.007 | 1.87% | 1.71% |
+| NOMADs static | 0.902 ± 0.034 | 0.987 ± 0.001 | 0.38% | 0.39% |
+| NOMADo full + cross-teaching | 0.903 ± 0.033 | 0.988 ± 0.001 | 0.34% | 0.34% |
+
+I also tried two things on the development seeds and did not keep them.
+
+One was a lower NOMADs reference level. The NOMADs threshold always ends at its allowed minimum. The
+level 0 means "closer to the attack bank than to normal traffic", and almost no calibration row gets
+there. With the 99% or 95% quantile of the calibration rows as the level, false alarms went up to
+3.7 to 5.0% or 13 to 17%, so I kept the minimum.
+
+The other was one threshold per device. For NOMADs it changed nothing. For NOMAD, F1 changed by -0.004,
++0.018 and +0.029 with slightly more false alarms, which is not clear enough.
+
+## Engineering changes
+
+* `run_experiment.py --resume` keeps finished seeds after an interrupted run, but only if the settings
+  are the same.
+* The triage script does not reuse old answers any more when the prompt, model, notes or alert changed.
+  They are moved to a `.stale.jsonl` file.
+* `requirements-lock.txt` has the exact package versions.
+* An old copy of the whole project inside the repo (`nomad-copilot/nomad-copilot`) is removed.
+
 ## Things that are new or different from the thesis text
 
 Cross-teaching in NOMADo (`full+cross_teach`) is new. When NOMADs is very sure that a row does
@@ -122,3 +205,14 @@ detector agreed on 90% or more of its rows, is never dismissed. I wrote the plan
 tuned. For this I also added `run_experiment.py --save-arrays-seed` and
 `run_copilot.py --dev-alerts`. On seed 2 the rule turned the two dismissed floods into attacks
 and did not change any false alarm.
+
+### Second version of the rule, tested on seed 3
+
+The first rule needed a packet rise of 100x, so it could not protect weak scans. Version 2 looks only at
+whether NOMADs or the burst check alarmed on at least half of the rows, for alerts with 20 or more rows.
+Each alert also names the closest attack type in the NOMADs bank now. The plan is in
+`docs/safety_rule_plan_v2.md`, written before the seed 3 alerts existed.
+
+I added the baselines that were missing before: dismissing everything, the second check alone, and the
+safety rule alone. They changed the conclusion. On seed 3 the LLM with notes is 82% correct, the same as
+dismissing everything. With the rule it is 95%, and the rule alone is 98%.
